@@ -1,4 +1,4 @@
-using SqlSugar;
+﻿using SqlSugar;
 
 namespace dy.net.model.entity
 {
@@ -152,6 +152,12 @@ namespace dy.net.model.entity
         /// </summary>
         [SugarColumn(IsNullable = true)]
         public bool CloseNfo { get; set; }
+
+        /// <summary>
+        /// 黑名单关键词，多个用换行或逗号分隔；视频标题包含任意关键词时跳过下载。
+        /// </summary>
+        [SugarColumn(ColumnDataType = "TEXT", Length = -1, IsNullable = true)]
+        public string BlockKeywords { get; set; }
     }
 
 }

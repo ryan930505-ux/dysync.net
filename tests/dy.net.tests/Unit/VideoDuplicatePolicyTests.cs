@@ -15,6 +15,16 @@ public class VideoDuplicatePolicyTests
         Assert.True(VideoDuplicatePolicy.ShouldDownload(config, new() { ViedoType = VideoTypeEnum.dy_collects }, cookie, VideoTypeEnum.dy_custom_collect, true));
         Assert.False(VideoDuplicatePolicy.ShouldDownload(config, new() { ViedoType = VideoTypeEnum.dy_custom_collect }, cookie, VideoTypeEnum.dy_collects, true));
     }
+    [Theory]
+    [InlineData(VideoTypeEnum.dy_collects)]
+    [InlineData(VideoTypeEnum.dy_custom_collect)]
+    [InlineData(VideoTypeEnum.dy_favorite)]
+    public void SameTypeNeverDownloadsAgainWhenFileExistsEvenIfGenericDedupDisabled(VideoTypeEnum type)
+    {
+        var config = new AppConfig { AutoDistinct = false };
+        var existing = new DouyinVideo { ViedoType = type };
+        Assert.False(VideoDuplicatePolicy.ShouldDownload(config, existing, new(), type, true));
+    }
     [Fact]
     public void CustomCollectUsesConfiguredCollectRankAgainstOtherTypes()
     {

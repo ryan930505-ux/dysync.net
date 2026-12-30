@@ -50,6 +50,9 @@
         <span>已选 {{ selected.size }} / {{ items.length }}</span>
         <span v-if="loading">正在加载…</span>
         <button v-if="failed" class="md-type" @click="load">加载失败，重试</button>
+        <button v-if="selected.size" class="md-type active" :disabled="busy" @click="batchView">
+          <EyeOutlined /> 批量查看（{{ selected.size }}）
+        </button>
         <button v-if="selected.size" class="md-type active" :disabled="busy" @click="confirmDelete([...selected])">
           <DeleteOutlined /> 永久删除（{{ selected.size }}）
         </button>
@@ -81,17 +84,17 @@
     <div class="player">
       <a-spin v-if="!active" />
       <video v-else-if="!playError" :key="active.id" :src="`/api/video/play/${encodeURIComponent(active.id)}`"
-        controls autoplay playsinline @error="playError = true" />
+        controls autoplay playsinline @error="playError = true" @ended="playNext" />
       <span v-else>视频无法播放，文件可能已移除</span>
     </div>
     <template #footer>
       <div class="player-actions">
-        <a-button shape="circle" title="上一条" aria-label="上一条" :disabled="busy || index <= 0" @click="play(items[index - 1])">
+        <a-button shape="circle" title="上一条" aria-label="上一条" :disabled="busy || index <= 0" @click="play(currentPlayItems[index - 1], currentPlayItems)">
           <LeftOutlined />
         </a-button>
-        <span>{{ index + 1 }} / {{ items.length }}</span>
-        <a-button shape="circle" title="下一条" aria-label="下一条" :disabled="busy || index < 0 || index >= items.length - 1"
-          @click="play(items[index + 1])"><RightOutlined /></a-button>
+        <span>{{ index + 1 }} / {{ currentPlayItems.length }}</span>
+        <a-button shape="circle" title="下一条" aria-label="下一条" :disabled="busy || index < 0 || index >= currentPlayItems.length - 1"
+          @click="play(currentPlayItems[index + 1], currentPlayItems)"><RightOutlined /></a-button>
         <a-button danger type="primary" :disabled="loading || !active" :loading="busy"
           @click="active && confirmDelete([active.id])">永久删除</a-button>
       </div>
@@ -101,7 +104,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { CloseOutlined, DeleteOutlined, LeftOutlined, RightOutlined, SearchOutlined, PlayCircleOutlined } from '@ant-design/icons-vue';
+import { CloseOutlined, DeleteOutlined, EyeOutlined, LeftOutlined, RightOutlined, SearchOutlined, PlayCircleOutlined } from '@ant-design/icons-vue';
 import { Modal, message } from 'ant-design-vue';
 import { useApiStore } from '@/store';
 
@@ -120,6 +123,7 @@ const emit = defineEmits<{ (event: 'close', changed: boolean): void }>();
 const api = useApiStore();
 const videos = ref<Video[]>([]);
 const active = ref<Video>();
+const playQueue = ref<Video[]>([]);
 const playError = ref(false);
 const loading = ref(true);
 const failed = ref(false);
@@ -151,18 +155,32 @@ const items = computed(() => {
     (!search || video.videoTitle?.toLowerCase().includes(search))
   ).sort((a, b) => (b[key] || '').localeCompare(a[key] || ''));
 });
-const index = computed(() => items.value.findIndex(video => video.id === active.value?.id));
+const currentPlayItems = computed(() => playQueue.value.length ? playQueue.value : items.value);
+const index = computed(() => currentPlayItems.value.findIndex(video => video.id === active.value?.id));
 const allSelected = computed(() => items.value.length > 0 && selected.value.size === items.value.length);
 watch([category, keyword], () => selected.value.clear());
 
-function play(video: Video) {
+function play(video: Video, queue: Video[] = items.value) {
   if (busy.value || !video) return;
+  playQueue.value = queue;
   playError.value = false;
   active.value = video;
 }
 
+function batchView() {
+  const queue = items.value.filter(video => selected.value.has(video.id));
+  if (queue.length) play(queue[0], queue);
+}
+
+function playNext() {
+  if (index.value >= 0 && index.value < currentPlayItems.value.length - 1) {
+    play(currentPlayItems.value[index.value + 1], currentPlayItems.value);
+  }
+}
+
 function closePlayer() {
   active.value = undefined;
+  playQueue.value = [];
   if (direct.value) emit('close', changed);
 }
 
@@ -191,6 +209,7 @@ async function load() {
   const { uperId, name } = props.author;
   const seen = new Set<string>();
   videos.value = [];
+  playQueue.value = [];
   selected.value.clear();
   try {
     for (let page = 1; !closed; page++) {

@@ -11,8 +11,11 @@ import {
   FolderOpenOutlined,
   KeyOutlined,
   SaveOutlined,
+  QrcodeOutlined,
 } from '@ant-design/icons-vue';
 import DatabaseConfigFields from '@/components/setting/DatabaseConfigFields.vue';
+import QrLoginModal from '@/pages/cok/QrLoginModal.vue';
+import type { QrLoginResult } from '@/pages/cok/QrLoginModal.vue';
 
 type ConfigItem = {
   id?: string;
@@ -81,8 +84,39 @@ const formRules = reactive({
 });
 
 const router = useRouter();
+
+// 首次运行直接扫码取 Cookie，不用手工粘贴
+const showQrLogin = ref(false);
+const qrLoginAvailable = ref(false);
+const qrLoginError = ref('');
+const onQrLoginSuccess = (result: QrLoginResult) => {
+  form.value.cookies = result.cookie || '';
+  if (result.secUserId) form.value.secUserId = result.secUserId;
+  if (!form.value.userName) form.value.userName = result.nickname || '我的抖音账号';
+  showQrLogin.value = false;
+  message.success('已获取 Cookie，确认存储路径后即可进入系统');
+};
+
 onMounted(() => {
   const accountStore = useAccountStore(); // 移到内部避免提前引用
+  // 扫码能力检测：可用才显示扫码按钮；后台准备扫码容器需要时间，未就绪时自动重试
+  let qrTries = 0;
+  const checkQr = async () => {
+    try {
+      const res = await useApiStore().QrLoginAvailable();
+      qrLoginAvailable.value = res.data?.available === true;
+      qrLoginError.value = qrLoginAvailable.value ? '' : (res.data as any)?.reason || '扫码浏览器正在准备中';
+    } catch {
+      qrLoginAvailable.value = false;
+      qrLoginError.value = '扫码服务请求失败';
+    }
+    qrTries += 1;
+    if (!qrLoginAvailable.value && qrTries < 12) {
+      setTimeout(checkQr, 4000);
+    }
+  };
+  void checkQr();
+
   useApiStore()
     .AppisInit()
     .then((res) => {
@@ -215,7 +249,13 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
             <!-- Cookie值 -->
             <a-form-item label="Cookie值" name="cookies">
               <div class="cookie-wrapper">
-                <a-input v-model:value="form.cookies" placeholder="粘贴完整 Cookie，也可以进入系统后在“抖音授权”中补充" />
+                <div class="cookie-input-row">
+                  <a-input v-model:value="form.cookies" placeholder="点右侧「扫码获取」用抖音 App 扫码，或粘贴完整 Cookie" />
+                  <a-button v-if="qrLoginAvailable" type="primary" ghost @click="showQrLogin = true">
+                    <template #icon><QrcodeOutlined /></template>扫码获取
+                  </a-button>
+                </div>
+                <div v-if="qrLoginError" class="cookie-qr-warn">扫码暂不可用：{{ qrLoginError }}</div>
                 <div class="cookie-tip">
                   <a href="https://gitee.com/deathvicky/dysync.net" target="_blank" class="cookie-link">
                     查看 Cookie 和 secUserId 获取方式 →
@@ -269,6 +309,7 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
         </a-form-item>
       </a-form>
     </div>
+    <QrLoginModal v-if="qrLoginAvailable" v-model:visible="showQrLogin" @success="onQrLoginSuccess" />
   </div>
 </template>
 
@@ -367,6 +408,21 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
 }
 
 /* Cookie容器和链接样式 */
+.cookie-qr-warn {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #d46b08;
+  line-height: 1.5;
+  word-break: break-all;
+}
+.cookie-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cookie-input-row :deep(.ant-input) {
+  flex: 1;
+}
 .cookie-wrapper {
   display: flex;
   flex-direction: column;

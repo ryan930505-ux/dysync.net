@@ -97,6 +97,7 @@ async function GetRecords(preferredId?: string, resetActive = false) {
       ? key : records[0]?.id || NEW_ACCOUNT;
     if (resetActive) drafts.delete(nextKey);
     selectAccount(nextKey, false);
+    maybeAutoQr(records);
   } catch (error: any) {
     message.error(error?.message || '账号加载失败，请稍后重试');
   } finally { loading.value = false; }
@@ -180,11 +181,22 @@ const pendingQrResult = ref<QrLoginResult | null>(null);
 const showCookiePreview = ref(false);
 const resetCookieLoading = ref(false);
 
-// 扫码成功后先预览 Cookie，用户确认后再覆盖所选账号的 Cookie。
+// 扫码成功后直接写回所选账号，不再要求二次确认。
 const onQrLoginSuccess = (result: QrLoginResult) => {
   pendingCookieRecord.value = qrLoginRecord.value;
   pendingQrResult.value = result;
-  showCookiePreview.value = true;
+  void confirmFastResetCookie();
+};
+
+// 首次进入或 Cookie 过期时自动弹出扫码，无需手动找按钮。
+let qrAutoOpened = false;
+const maybeAutoQr = (records: DataItem[]) => {
+  if (qrAutoOpened || !qrLoginAvailable.value || showQrLogin.value) return;
+  const target = records.find(item => item.id && item.statusMsg && item.statusMsg !== '正常');
+  if (!target) return;
+  qrAutoOpened = true;
+  selectAccount(target.id || NEW_ACCOUNT);
+  startQrLoginForRecord(target);
 };
 
 const startQrLoginForRecord = (record: DataItem) => {

@@ -29,15 +29,18 @@ namespace dy.net.repository
                 var user = await this.GetByIdAsync(loginUser.UserId);
                 if (user != null)
                 {
-                    if (loginUser?.OldPassword?.Md5() != user.Password)
+                    // 密码为空表示当前处于免密模式，此时不校验原密码
+                    var hasPassword = !string.IsNullOrEmpty(user.Password);
+                    if (hasPassword && loginUser?.OldPassword?.Md5() != user.Password)
                     {
                         return (-1, "原密码错误");
                     }
                     else
                     {
-                        var newpassword = loginUser.Password.Md5();
-                        user.Password = newpassword;
-                        user.UserName = loginUser.UserName;
+                        // 新密码留空 = 关闭登录密码（免密进入）
+                        user.Password = string.IsNullOrWhiteSpace(loginUser.Password) ? string.Empty : loginUser.Password.Md5();
+                        if (!string.IsNullOrWhiteSpace(loginUser.UserName))
+                            user.UserName = loginUser.UserName;
                         var res = await this.UpdateAsync(user);
                         return (res ? 0 : -1, res ? "更新成功" : "更新失败");
                     }

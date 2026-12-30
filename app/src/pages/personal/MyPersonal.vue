@@ -9,16 +9,22 @@
           </span>
         </template>
         <a-form ref="passFromRef" :model="passwordFormData" name="basic" :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }" autocomplete="off" @finish="onFinish" @finishFailed="onFinishFailed" validateTrigger="blur">
-          <a-form-item label="原密码" ref="OldPassword" name="OldPassword" :rules="[{ required: true, message: '请输入原密码!' }]">
-            <a-input-password v-model:value="passwordFormData.OldPassword" />
+          <a-form-item label="登录密码" name="PasswordEnabled">
+            <a-switch v-model:checked="passwordEnabled" checked-children="开启" un-checked-children="关闭" />
+            <div class="pwd-switch-hint">{{ passwordEnabled ? '登录时需要输入密码' : '已关闭登录密码，打开页面将直接进入系统' }}</div>
+          </a-form-item>
+          <a-form-item v-if="hadPassword" label="原密码" ref="OldPassword" name="OldPassword" :rules="[{ required: hadPassword, message: '请输入原密码!' }]">
+            <a-input-password v-model:value="passwordFormData.OldPassword" :placeholder="passwordEnabled ? '' : '关闭登录密码需验证原密码'" />
           </a-form-item>
 
-          <a-form-item label="新密码" ref="Password" name="Password" :rules="[{ required: true, message: '请输入正确新密码!密码要求6位以上包含大小写与数字' ,validator:checkPassword}]">
-            <a-input-password v-model:value="passwordFormData.Password" />
-          </a-form-item>
-          <a-form-item label="确认密码" ref="ConfirmPassword" name="ConfirmPassword" :rules="[{ required: true, message: '请输入正确新密码!',validator:checkPassword}]">
-            <a-input-password v-model:value="passwordFormData.ConfirmPassword" />
-          </a-form-item>
+          <template v-if="passwordEnabled">
+            <a-form-item label="新密码" ref="Password" name="Password" :rules="[{ required: true, message: '请输入正确新密码!密码要求6位以上包含大小写与数字' ,validator:checkPassword}]">
+              <a-input-password v-model:value="passwordFormData.Password" />
+            </a-form-item>
+            <a-form-item label="确认密码" ref="ConfirmPassword" name="ConfirmPassword" :rules="[{ required: true, message: '请输入正确新密码!',validator:checkPassword}]">
+              <a-input-password v-model:value="passwordFormData.ConfirmPassword" />
+            </a-form-item>
+          </template>
           <a-form-item label="修改账户" ref="UserName" name="UserName" :rules="[{ required: true, message: '请输入新账号!' }]">
             <a-input v-model:value="passwordFormData.UserName" />
           </a-form-item>
@@ -32,7 +38,7 @@
 </template>
 <script lang="ts" setup>
 import { message } from 'ant-design-vue';
-import { defineComponent, ref, onMounted, reactive } from 'vue';
+import { defineComponent, ref, onMounted, reactive, computed } from 'vue';
 import type { UploadChangeParam, UploadProps, FormInstance } from 'ant-design-vue';
 import { useApiStore, useAccountStore } from '@/store';
 import http from '@/store/http';
@@ -44,8 +50,22 @@ const visible = ref<boolean>(false);
 
 function show(vis: boolean) {
   visible.value = vis;
-  if (vis) loadUserInfo();
+  if (vis) {
+    resetPwdForm();
+    loadUserInfo();
+  }
 }
+
+const resetPwdForm = () => {
+  passwordFormData.OldPassword = '';
+  passwordFormData.Password = '';
+  passwordFormData.ConfirmPassword = '';
+};
+
+// 是否启用登录密码
+const passwordEnabled = ref<boolean>(true);
+// 服务端当前是否已设置密码（用于决定是否需要校验原密码）
+const hadPassword = ref<boolean>(true);
 const passFromRef = ref<FormInstance>();
 const afterVisibleChange = (bool: boolean) => {
   if (!bool) {
@@ -101,8 +121,18 @@ const loadUserInfo = () => {
       if (res.code === 0) {
         if (res.data.avatar != null && res.data.avatar !== '') imageUrl.value = `/upload/${res.data.avatar}`;
         passwordFormData.UserId = res.data.id;
+        passwordFormData.UserName = res.data.userName || passwordFormData.UserName;
       }
     });
+  useApiStore()
+    .AuthMode()
+    .then((res) => {
+      if (res.code === 0 && res.data) {
+        passwordEnabled.value = res.data.passwordRequired !== false;
+        hadPassword.value = passwordEnabled.value;
+      }
+    })
+    .catch(() => {});
 };
 
 interface PassFormState {
@@ -114,24 +144,43 @@ interface PassFormState {
 }
 
 const onFinish = (values: PassFormState) => {
-  if (values.Password !== values.ConfirmPassword) {
-    message.error('新密码与确认密码不一致');
-    return;
+  const enablePassword = passwordEnabled.value;
+  if (enablePassword) {
+    if (values.Password !== values.ConfirmPassword) {
+      message.error('新密码与确认密码不一致');
+      return;
+    }
   } else {
-    useApiStore()
-      .apiChangePwd(passwordFormData)
-      .then((res) => {
-        console.log(res);
-        if (res.code === 0) {
-          message.success('修改密码成功,请重新登陆！');
-          useAccountStore().setLogged(false);
-          visible.value = false;
-          http.removeAuthorization();
-        } else {
-          message.error(res.message, 8);
-        }
-      });
+    // 关闭登录密码：新密码留空提交
+    passwordFormData.Password = '';
+    passwordFormData.ConfirmPassword = '';
+    if (hadPassword.value && !passwordFormData.OldPassword) {
+      message.warning('关闭登录密码需要先输入原密码');
+      return;
+    }
+    if (!hadPassword.value) {
+      passwordFormData.OldPassword = '';
+    }
   }
+
+  const wasEnabled = hadPassword.value;
+  useApiStore()
+    .apiChangePwd({ ...passwordFormData })
+    .then((res) => {
+      console.log(res);
+      if (res.code === 0) {
+        if (enablePassword) {
+          message.success(wasEnabled ? '修改密码成功，请重新登录！' : '已开启登录密码，请重新登录！');
+        } else {
+          message.success('已关闭登录密码，下次无需密码即可进入系统！');
+        }
+        useAccountStore().setLogged(false);
+        visible.value = false;
+        http.removeAuthorization();
+      } else {
+        message.error(res.message, 8);
+      }
+    });
 };
 
 const checkPassword = async (_rule: Rule, value: string) => {
@@ -159,6 +208,12 @@ defineExpose({
 </script>
 
 <style>
+.pwd-switch-hint {
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .avatar-uploader > .ant-upload {
   width: 100px;
   height: 100px;

@@ -1,4 +1,4 @@
-using ClockSnowFlake;
+﻿using ClockSnowFlake;
 using dy.net.model.dto;
 using dy.net.model.entity;
 using dy.net.repository;
@@ -64,9 +64,12 @@ namespace dy.net.service
                 var allAwemeIds = videos.Select(v => v.AwemeId).ToList();
 
             // 2. 查询数据库中已存在的视频记录（用于后续更新）
-                var existingVideos = await _dyCollectVideoRepository
+                var existingVideos = (await _dyCollectVideoRepository
                     .Query(x => allAwemeIds.Contains(x.AwemeId))
-                    .ToListAsync();
+                    .ToListAsync())
+                    .GroupBy(x => x.AwemeId)
+                    .Select(g => g.OrderByDescending(x => x.SyncTime).First())
+                    .ToList();
                 var oldStatisticSnapshots = existingVideos.Select(CloneStatisticFields).ToList();
 
             // 3. 分拆数据集：不存在的（插入）、已存在的（更新）
@@ -295,6 +298,11 @@ namespace dy.net.service
                 Series = Count(DouyinFeedTypes.Series),
                 Authors = await _dyCollectVideoRepository.GetFeedAuthorCountAsync(cookieId)
             };
+        }
+
+        public async Task<List<DouyinCollectionCardDto>> GetCollectionCardsAsync(string cookieId)
+        {
+            return await _dyCollectVideoRepository.GetCollectionCardsAsync(cookieId);
         }
 
         /// <summary>
@@ -619,6 +627,39 @@ namespace dy.net.service
                 .GroupBy(v => v.Tag1.Trim())
                 .Select(g => new { name = g.Key, count = g.Sum(v => v.Count), bytes = g.Sum(v => v.Bytes) })
                 .OrderByDescending(t => t.bytes).ThenBy(t => t.name).ToList();
+        }
+
+        /// <summary>
+        /// 近一年的每日同步数量，用于看板的年度活跃度热力图。
+        /// </summary>
+        public async Task<object> GetSyncActivity(int days = 365)
+        {
+            days = Math.Clamp(days, 30, 730);
+            var today = DateTime.Today;
+            var start = today.AddDays(-(days - 1));
+
+            var syncTimes = await sqlSugarClient.Queryable<DouyinVideo>()
+                .Where(v => v.SyncTime >= start)
+                .Select(v => v.SyncTime)
+                .ToListAsync();
+
+            var daily = syncTimes
+                .GroupBy(t => t.Date)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            var list = new List<object>(days);
+            for (var day = start; day <= today; day = day.AddDays(1))
+            {
+                list.Add(new { date = day.ToString("yyyy-MM-dd"), count = daily.TryGetValue(day, out var count) ? count : 0 });
+            }
+
+            return new
+            {
+                start = start.ToString("yyyy-MM-dd"),
+                end = today.ToString("yyyy-MM-dd"),
+                total = syncTimes.Count,
+                days = list
+            };
         }
 
         /// <summary>

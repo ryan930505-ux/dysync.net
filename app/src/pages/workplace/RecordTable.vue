@@ -55,6 +55,11 @@
             </div>
 
             <div v-if="isBatchMode" class="batch-action-group">
+              <a-button type="primary" @click="handleBatchView" class="batch-view-button" :disabled="selectedRowKeys.length === 0 || isSyncing">
+                <EyeOutlined />
+                批量查看
+              </a-button>
+
               <a-button @click="handleBatchSync" class="batch-sync-button" :disabled="selectedRowKeys.length === 0 || isSyncing">
                 <SyncOutlined />
                 重新下载
@@ -129,11 +134,16 @@
         <div v-else-if="hasError" class="error-container">
           <a-alert type="error" showIcon :message="errorMessage" description="建议尝试：1. 检查网络连接 2. 刷新页面重试 3. 联系管理员" />
         </div>
-        <video ref="videoRef" class="video-element" controls preload="metadata" :autoplay="autoPlay" :muted="autoMuted" @error="handleVideoError" @loadeddata="() => isVideoLoading = false" @waiting="() => isVideoLoading = true" @canplay="() => isVideoLoading = false" :style="{ opacity: isVideoLoading || hasError ? 0 : 1, transition: 'opacity 0.3s ease' }">
+        <video ref="videoRef" class="video-element" controls preload="metadata" :autoplay="autoPlay" :muted="autoMuted" @error="handleVideoError" @loadeddata="() => isVideoLoading = false" @waiting="() => isVideoLoading = true" @canplay="() => isVideoLoading = false" @ended="handleVideoEnded" :style="{ opacity: isVideoLoading || hasError ? 0 : 1, transition: 'opacity 0.3s ease' }">
           您的浏览器不支持 HTML5 视频播放，请升级浏览器。
         </video>
       </div>
       <div v-if="currentVideoInfo" class="video-info-bar">
+        <div v-if="playQueue.length > 1" class="batch-playlist-controls">
+          <a-button size="small" :disabled="playQueueIndex <= 0" @click="playQueueAt(playQueueIndex - 1)">上一条</a-button>
+          <span>批量查看 {{ playQueueIndex + 1 }} / {{ playQueue.length }}</span>
+          <a-button size="small" :disabled="playQueueIndex >= playQueue.length - 1" @click="playQueueAt(playQueueIndex + 1)">下一条</a-button>
+        </div>
         <div class="info-container">
           <div class="info-item">
             <span class="info-label">同步时间：</span>
@@ -215,6 +225,7 @@ import { useRoute } from 'vue-router';
 import { useRouteParamStore } from '@/store/routeParam';
 import {
   CustomerServiceOutlined,
+  EyeOutlined,
   SearchOutlined,
   SyncOutlined,
   ShareAltOutlined,
@@ -502,6 +513,11 @@ const autoPlay = ref(true);
 const autoMuted = ref(true);
 const videoId = ref('');
 const playingTitle = ref('');
+const playQueue = ref<DataItem[]>([]);
+const playQueueIndex = ref(0);
+const selectedVideos = computed(() => selectedRowKeys.value
+  .map(key => dataSource.value.find(row => row.id === key))
+  .filter((row): row is DataItem => !!row));
 let videoProgressListener: ((e: Event) => void) | null = null; // 进度监听器
 
 /** 格式化存储路径（过长时中间省略） */
@@ -761,21 +777,46 @@ const onViedoTypeChanged = () => {
 };
 
 // -------------------------- 视频播放相关方法 --------------------------
-/** 点击视频标题播放 */
-const handleVideoClick = (record: DataItem) => {
-  if (record.isMergeVideo && record.videoSavePath.length == 0) {
-    message.warning('图文视频配置：不下载视频，所有没有可播放的视频');
+/** 打开指定播放队列中的一条视频。 */
+const openVideoAt = (queue: DataItem[], index: number) => {
+  const record = queue[index];
+  if (!record) return;
+  if (record.isMergeVideo && !record.videoSavePath) {
+    message.warning('该图文视频没有可播放的视频文件');
     return;
   }
-  // 保存当前视频信息
+  playQueue.value = queue;
+  playQueueIndex.value = index;
   currentVideoInfo.value = record;
-  console.log(currentVideoInfo);
-  videoId.value = record.id;
+  videoId.value = record.id || '';
   playingTitle.value = formatModalTitle(record.videoTitle);
-  // 重置错误状态
   hasError.value = false;
-  // 显示弹窗（触发watch加载视频）
   isModalOpen.value = true;
+};
+
+/** 点击视频标题播放 */
+const handleVideoClick = (record: DataItem) => {
+  openVideoAt([record], 0);
+};
+
+/** 批量查看勾选的视频。 */
+const handleBatchView = () => {
+  if (!selectedVideos.value.length) {
+    message.warning('请先选择要查看的视频');
+    return;
+  }
+  openVideoAt(selectedVideos.value, 0);
+};
+
+const playQueueAt = (index: number) => {
+  if (index < 0 || index >= playQueue.value.length) return;
+  openVideoAt(playQueue.value, index);
+};
+
+const handleVideoEnded = () => {
+  if (playQueue.value.length > 1 && playQueueIndex.value < playQueue.value.length - 1) {
+    playQueueAt(playQueueIndex.value + 1);
+  }
 };
 
 /** 加载视频（优化：简化逻辑，避免内存泄漏） */
@@ -879,6 +920,8 @@ const handleCancel = () => {
     videoUrl.value = '';
     videoId.value = '';
     playingTitle.value = '';
+    playQueue.value = [];
+    playQueueIndex.value = 0;
   }, 100);
 };
 
@@ -898,6 +941,13 @@ watch(
   },
   { immediate: false }
 );
+
+watch(videoId, (newId, oldId) => {
+  if (newId && newId !== oldId && isModalOpen.value) {
+    pauseVideo();
+    nextTick(() => loadVideo());
+  }
+});
 
 // -------------------------- 批量操作和操作列事件 --------------------------
 /** 批量删除事件 */
@@ -2558,5 +2608,18 @@ html.dark-mode .deleted-video-empty {
     justify-content: center;
     overflow-x: auto;
   }
+}
+</style>
+
+<style scoped>
+.batch-playlist-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  color: inherit;
+  font-size: 13px;
 }
 </style>

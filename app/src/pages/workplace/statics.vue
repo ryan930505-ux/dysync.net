@@ -118,6 +118,9 @@
 
       </section>
 
+      <!-- 一年活跃度 -->
+      <ActivityHeatmap />
+
       <!-- 视频作者统计 -->
       <section class="detailed-stats">
         <div class="stats-header">
@@ -201,6 +204,7 @@ import { aurora, dark } from '@/theme/appearance';
 import AuthorGallery from './AuthorGallery.vue';
 import AuroraOverview from './AuroraOverview.vue';
 import TagBubbleChart from './TagBubbleChart.vue';
+import ActivityHeatmap from './ActivityHeatmap.vue';
 
 const bubbleDays = ref(0);
 const bubbleMode = ref(true);

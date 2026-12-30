@@ -22,7 +22,7 @@
           </a-input>
         </a-form-item>
 
-        <a-form-item :required="true" name="password" :validate-status="passwordStatus" class="form-item">
+        <a-form-item v-if="passwordRequired" :required="true" name="password" :validate-status="passwordStatus" class="form-item">
           <a-input v-model:value="form.password" autocomplete="new-password" placeholder="密码" class="login-input" :type="showPassword ? 'text' : 'password'">
             <template #prefix>
               <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -40,13 +40,14 @@
         </a-form-item>
 
         <div class="form-options">
-          <a-checkbox v-model:checked="rememberPassword" class="remember-check">记住密码</a-checkbox>
+          <a-checkbox v-if="passwordRequired" v-model:checked="rememberPassword" class="remember-check">记住密码</a-checkbox>
+          <span v-else class="no-password-tip">当前已关闭登录密码，可直接进入系统</span>
           <button class="forgot-link" type="button" @click="handleForgotPassword">忘记密码?</button>
         </div>
 
-        <a-button htmlType="submit" type="primary" :loading="loading" class="login-button">
-          <span v-if="!loading">登录</span>
-          <span v-else>登录中...</span>
+        <a-button htmlType="submit" type="primary" :loading="loading || authChecking" class="login-button">
+          <span v-if="loading || authChecking">登录中...</span>
+          <span v-else>{{ passwordRequired ? '登录' : '进入系统' }}</span>
         </a-button>
       </a-form>
     </section>
@@ -98,7 +99,7 @@
 
 <script lang="ts" setup>
 import { reactive, ref, onMounted, computed } from 'vue';
-import { useAccountStore } from '@/store';
+import { useAccountStore, useApiStore } from '@/store';
 import { ThemeProvider } from 'stepin';
 import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
@@ -109,6 +110,10 @@ const showPassword = ref(false);
 const rememberPassword = ref(false);
 // 加载状态
 const loading = ref(false);
+// 是否开启登录密码（关闭后可直接进入系统）
+const passwordRequired = ref(true);
+// 正在查询登录密码开关
+const authChecking = ref(true);
 // 忘记密码弹窗显示状态
 const forgotModalVisible = ref(false);
 
@@ -148,7 +153,38 @@ onMounted(() => {
       localStorage.removeItem('rememberedUser');
     }
   }
+  void checkAuthModeAndAutoLogin();
 });
+
+// 查询登录密码开关；已关闭密码时自动免密登录
+async function checkAuthModeAndAutoLogin() {
+  authChecking.value = true;
+  try {
+    const mode = await useApiStore().AuthMode();
+    if (mode.code === 0 && mode.data) {
+      passwordRequired.value = mode.data.passwordRequired !== false;
+      if (!passwordRequired.value) {
+        if (!form.username) form.username = mode.data.userName || '';
+        loading.value = true;
+        try {
+          await accountStore.login(form.username, '');
+          emit('success', { username: form.username, password: '' });
+          message.success('登录成功！');
+        } catch (e: any) {
+          // 免密登录失败时回落为输入密码，避免卡住
+          passwordRequired.value = true;
+          message.error(e?.message || e?.data?.message || '自动登录失败，请输入密码');
+        } finally {
+          loading.value = false;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('查询登录密码开关失败：', e);
+  } finally {
+    authChecking.value = false;
+  }
+}
 
 // 登录处理
 async function login(params: LoginFormProps) {
@@ -157,15 +193,15 @@ async function login(params: LoginFormProps) {
     message.warning('请输入用户名');
     return;
   }
-  if (!params.password) {
+  if (passwordRequired.value && !params.password) {
     message.warning('请输入密码');
     return;
   }
 
   loading.value = true;
 
-  // 根据记住密码状态保存/清除用户信息
-  if (rememberPassword.value) {
+  // 根据记住密码状态保存/清除用户信息（免密模式不保存空密码）
+  if (rememberPassword.value && params.password) {
     localStorage.setItem(
       'rememberedUser',
       JSON.stringify({
@@ -316,6 +352,11 @@ function handleRegister() {
 .remember-check {
   color: rgba(207, 226, 255, 0.84);
   font-size: 14px;
+}
+
+.no-password-tip {
+  color: rgba(134, 239, 172, 0.9);
+  font-size: 13px;
 }
 
 .forgot-link {

@@ -15,6 +15,11 @@ namespace dy.net.model.dto
         public string AuthorId { get; set; }
 
         /// <summary>
+        /// 收藏夹筛选：default 为默认收藏夹，其余为自定义收藏夹 Id/XId
+        /// </summary>
+        public string CollectionId { get; set; }
+
+        /// <summary>
         /// 按标题或作者搜索
         /// </summary>
         public string Keyword { get; set; }
@@ -69,6 +74,20 @@ namespace dy.net.model.dto
         /// 是否由图文合成的视频
         /// </summary>
         public bool IsImagePost { get; set; }
+    }
+
+    /// <summary>
+    /// 同步记录里的收藏夹卡片，封面只返回本地视频 Id，由现有封面接口读取。
+    /// </summary>
+    public class DouyinCollectionCardDto
+    {
+        public string Id { get; set; }
+
+        public string Name { get; set; }
+
+        public int Count { get; set; }
+
+        public List<string> CoverIds { get; set; } = new List<string>();
     }
 
     /// <summary>

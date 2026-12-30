@@ -43,6 +43,10 @@ export const useApiStore = defineStore('coreapi', () => {
   }
 
   // 获取 Docker Compose 挂载的扩展存储根目录。
+  async function apiUpdateBlockKeywords(keywords: string) {
+    return http.request<any, Response<any>>('/api/config/BlockKeywords', 'post_json', { keywords }, { silent: true } as any);
+  }
+
   async function apiGetDockerStorageExpansionRoots() {
     return http.request<any, Response<string[]>>('/api/config/storage/expansion-roots', 'get');
   }
@@ -145,6 +149,14 @@ export const useApiStore = defineStore('coreapi', () => {
   function VideoTagBubbles(days = 0) {
     return http.request<any, Response<any>>(`/api/video/tag-bubbles?days=${days}`, 'get');
   }
+  // 近一年每日同步数量（年度活跃度热力图）
+  function VideoSyncActivity(days = 365) {
+    return http.request<any, Response<any>>(`/api/video/sync-activity?days=${days}`, 'get', {}, { silent: true } as any);
+  }
+  // 查询登录密码开关
+  function AuthMode() {
+    return http.request<any, Response<{ passwordRequired: boolean; userName: string }>>('/api/auth/AuthMode', 'get', {}, { silent: true } as any);
+  }
 
   async function VideoChart(day: number) {
     return http.request<any, Response<any>>(`/api/video/chart/${day}`, 'get').then(r => {
@@ -208,6 +220,10 @@ export const useApiStore = defineStore('coreapi', () => {
   // 「我的抖音」：账号列表和各分类数量，传 authorId 时只统计该博主
   async function FeedSummary(cookieId?: string, authorId?: string) {
     return http.request<any, Response<any>>('/api/video/feed/summary', 'get', { cookieId, authorId });
+  }
+  // 同步记录：收藏夹卡片
+  async function CollectionCards(cookieId?: string) {
+    return http.request<any, Response<any>>('/api/video/collections', 'get', { cookieId });
   }
   // 「我的抖音」：博主列表
   async function FeedAuthors(params: Record<string, any>) {
@@ -803,6 +819,7 @@ export const useApiStore = defineStore('coreapi', () => {
     deleteCookie,
     UpdateConfig,
     apiGetConfig,
+    apiUpdateBlockKeywords,
     apiGetDockerStorageExpansionRoots,
     apiUpdateConfig,
     apiGetLogs,
@@ -810,6 +827,8 @@ export const useApiStore = defineStore('coreapi', () => {
     apiChangePwd,
     StartJobNow,
     VideoStatics,
+    VideoSyncActivity,
+    AuthMode,
     VideoAuthorStatics,
     VideoAuthorOptions,
     VideoPageList,
@@ -818,6 +837,7 @@ export const useApiStore = defineStore('coreapi', () => {
     AuthorVideoProfile,
     FeedList,
     FeedSummary,
+    CollectionCards,
     FeedAuthors,
     CookiePageList,
     CookieList,

@@ -1,3 +1,4 @@
+﻿using System.Collections.Concurrent;
 using ClockSnowFlake;
 using dy.net.model.dto;
 using dy.net.model.entity;
@@ -61,6 +62,8 @@ namespace dy.net.job
         private CategoryScanBudget categoryScanBudget;
         private bool customScanCompleted;
         private readonly Dictionary<string, DouyinVideo> pendingReplacements = new();
+        // Quartz 只禁止同一 Job 并发；这里再按视频 ID 串行化，避免不同同步类型同时下载同一视频。
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> VideoDownloadLocks = new(StringComparer.Ordinal);
 
         #endregion
 
@@ -1093,6 +1096,14 @@ namespace dy.net.job
                 //    continue;
                 //}
 
+                // 黑名单关键词：标题包含任一关键词直接跳过，不下载也不入库
+                var blockedKeyword = BlockKeywordMatcher.FirstMatch(config?.BlockKeywords, item.Desc);
+                if (blockedKeyword != null)
+                {
+                    Log.Information("[{VideoType}]-视频-{AwemeId}-[{Desc}]命中黑名单关键词「{Keyword}」，跳过下载", VideoType.GetDesc(), item.AwemeId, item.Desc, blockedKeyword);
+                    continue;
+                }
+
                 //判断视频是否是强制删除且不再下载的视频
                 if (deletedAwemeIds.Contains(item.AwemeId))
                 {
@@ -1100,8 +1111,18 @@ namespace dy.net.job
                     continue;
                 }
 
-                // 查询数据库中是否已存在该视频（通过 AwemeId 唯一标识）
+                var downloadLock = VideoDownloadLocks.GetOrAdd(item.AwemeId, _ => new SemaphoreSlim(1, 1));
+                await downloadLock.WaitAsync();
+                try
+                {
+                // 等待期间其他任务可能已经下载并入库，取得锁后必须再查一次。
                 existingVideos.TryGetValue(item.AwemeId, out var exitVideo);
+                if (exitVideo == null)
+                {
+                    var latest = await douyinVideoService.GetByAwemeIds(new[] { item.AwemeId });
+                    exitVideo = latest.OrderByDescending(x => x.SyncTime).FirstOrDefault();
+                    if (exitVideo != null) existingVideos[item.AwemeId] = exitVideo;
+                }
 
                 // Record-only skips must not touch the filesystem. Promotion is an explicit storage change.
                 if (exitVideo != null && config.SkipFileExistenceCheck
@@ -1271,6 +1292,11 @@ namespace dy.net.job
                     pageHadDownloadFailures = true;
                     Log.Information("[{UserName}][{Type}][{CategoryName}]视频未能完成处理，视频ID {AwemeId}，标题 {Title}，保留当前页等待重试",
                         cookie.UserName, VideoType.GetDesc(), cate?.Name, item.AwemeId, item.Desc);
+                }
+                }
+                finally
+                {
+                    downloadLock.Release();
                 }
             }
             return (videos, syncCount);
