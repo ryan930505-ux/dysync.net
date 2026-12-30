@@ -1,4 +1,4 @@
-using ClockSnowFlake;
+﻿using ClockSnowFlake;
 using dy.net.extension;
 using dy.net.model.dto;
 using dy.net.model.entity;
@@ -263,15 +263,18 @@ namespace dy.net.Controllers
 
 
         /// <summary>Checks QR browser availability without creating a login session.</summary>
+        [AllowAnonymous]
         [HttpGet("qr/available")]
         public async Task<IActionResult> GetQrLoginAvailability(CancellationToken cancellationToken)
         {
-            return ApiResult.Success(new { available = await dy.net.utils.QrBrowserProvider.IsAvailableAsync(cancellationToken) });
+            var (available, reason) = await dy.net.utils.QrBrowserProvider.DiagnoseAsync(cancellationToken);
+            return ApiResult.Success(new { available, reason });
         }
 
         /// <summary>
         /// 开始扫码登录：后台打开抖音登录页，返回会话 id
         /// </summary>
+        [AllowAnonymous]
         [HttpPost("qr/start")]
         public IActionResult StartQrLogin()
         {
@@ -281,6 +284,7 @@ namespace dy.net.Controllers
         /// <summary>
         /// 轮询扫码状态。v 为前端已拿到的二维码版本号，版本没变时不重复返回图片
         /// </summary>
+        [AllowAnonymous]
         [HttpGet("qr/status")]
         public IActionResult GetQrLoginStatus([FromQuery] string id, [FromQuery] int v = 0)
         {
@@ -291,6 +295,7 @@ namespace dy.net.Controllers
         /// <summary>
         /// 扫码浏览器的当前画面，二维码图片取不到或需要查看页面提示时使用
         /// </summary>
+        [AllowAnonymous]
         [HttpGet("qr/screenshot")]
         public async Task<IActionResult> GetQrLoginScreenshot([FromQuery] string id)
         {
@@ -302,6 +307,7 @@ namespace dy.net.Controllers
         /// <summary>
         /// 把前端在浏览器画面上的点击、拖动、输入转发给扫码浏览器，用于完成抖音的身份验证
         /// </summary>
+        [AllowAnonymous]
         [HttpPost("qr/action")]
         public async Task<IActionResult> PerformQrLoginAction([FromQuery] string id, [FromBody] DouyinQrLoginActionDto action)
         {
@@ -312,6 +318,7 @@ namespace dy.net.Controllers
         /// <summary>
         /// 取消扫码并释放浏览器
         /// </summary>
+        [AllowAnonymous]
         [HttpPost("qr/cancel")]
         public IActionResult CancelQrLogin([FromQuery] string id)
         {
@@ -572,6 +579,16 @@ namespace dy.net.Controllers
         /// 
         /// </summary>
         /// <returns></returns>
+        /// <summary>
+        /// 自动保存下载黑名单关键词，不重启同步任务，也不影响其他配置。
+        /// </summary>
+        [HttpPost("BlockKeywords")]
+        public async Task<IActionResult> UpdateBlockKeywords([FromBody] BlockKeywordsRequest request)
+        {
+            var updated = await commonService.UpdateBlockKeywordsAsync(request?.Keywords ?? string.Empty);
+            return updated ? ApiResult.Success(true) : ApiResult.Fail("黑名单保存失败");
+        }
+
         [HttpGet("ExecuteJobNow")]
         //[Authorize]
         public async Task<IActionResult> ExecuteJobNow()

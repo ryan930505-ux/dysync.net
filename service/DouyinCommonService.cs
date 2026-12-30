@@ -1,4 +1,4 @@
-using ClockSnowFlake;
+﻿using ClockSnowFlake;
 using dy.net.model.dto;
 using dy.net.model.entity;
 using dy.net.utils;
@@ -92,6 +92,20 @@ namespace dy.net.service
         /// </summary>
         /// <param name="config"></param>
         /// <returns></returns>
+
+        /// <summary>
+        /// 单独保存下载黑名单，避免自动保存时覆盖配置页其他尚未提交的修改。
+        /// </summary>
+        public async Task<bool> UpdateBlockKeywordsAsync(string keywords)
+        {
+            var config = await sqlSugarClient.Queryable<AppConfig>().FirstAsync();
+            if (config == null) return false;
+            var updated = await sqlSugarClient.Updateable<AppConfig>()
+                .SetColumns(x => x.BlockKeywords == (keywords ?? string.Empty))
+                .Where(x => x.Id == config.Id)
+                .ExecuteCommandAsync();
+            return updated > 0;
+        }
 
         public async Task<bool> UpdateConfig(AppConfig config)
         {

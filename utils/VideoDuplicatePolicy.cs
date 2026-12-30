@@ -12,10 +12,11 @@ public static class VideoDuplicatePolicy
         // Do not chase files that the user deliberately moved while record-only deduplication is enabled.
         if (config.SkipFileExistenceCheck && !(promote && fileExists)) return false;
         if (!fileExists) return !existing.OnlyImgOrOnlyMp3;
+        // 同一同步类型下，文件仍在就绝不能因为“自动去重”关闭而再次下载。
+        if (current == existing.ViedoType) return false;
         if (cookie.UseCollectFolder && current == VideoTypeEnum.dy_collects && existing.ViedoType == VideoTypeEnum.dy_custom_collect) return false;
         if (promote) return true;
         if (!config.AutoDistinct) return true;
-        if (current == existing.ViedoType) return false;
         List<PriorityLevelDto> priorities = null;
         try { priorities = JsonConvert.DeserializeObject<List<PriorityLevelDto>>(config.PriorityLevel ?? "[]"); }
         catch (JsonException) { }

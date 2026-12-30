@@ -1,4 +1,4 @@
-using dy.net.model.dto;
+﻿using dy.net.model.dto;
 using dy.net.service;
 using dy.net.utils;
 using Microsoft.AspNetCore.Authorization;
@@ -56,6 +56,22 @@ namespace dy.net.Controllers
         }
 
         /// <summary>
+        /// 查询登录密码开关：passwordRequired=false 时可直接进入系统。
+        /// </summary>
+        [AllowAnonymous]
+        [HttpGet]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> AuthMode()
+        {
+            var user = await _userService.GetUser();
+            return ApiResult.Success(new
+            {
+                passwordRequired = user == null || !string.IsNullOrEmpty(user.Password),
+                userName = user?.UserName ?? string.Empty
+            });
+        }
+
+        /// <summary>
         /// 登录获取 Token
         /// </summary>
         [HttpPost]
@@ -68,7 +84,14 @@ namespace dy.net.Controllers
 
             var user = await _userService.GetUser(loginUserInfo.UserName);
 
-            if (user == null || user.Password != Md5Util.Md5(loginUserInfo.Password))
+            if (user == null)
+            {
+                return ApiResult.Fail("用户名或密码不正确");
+            }
+
+            // 密码留空表示关闭登录密码，此时不校验密码，直接登录
+            var passwordRequired = !string.IsNullOrEmpty(user.Password);
+            if (passwordRequired && user.Password != Md5Util.Md5(loginUserInfo.Password ?? string.Empty))
             {
                 return ApiResult.Fail("用户名或密码不正确");
             }

@@ -101,33 +101,49 @@ namespace dy.net.utils
         public const string LocalPathKey = "QrBrowserPath";
 
         public const string NoBrowserMessage =
-            "未找到可用的浏览器，无法扫码。Docker 部署请按文档添加浏览器容器并配置 QrBrowserUrl，或改用手动粘贴 Cookie";
+            "未找到可用的浏览器（内置扫码浏览器缺失），请重新安装 fpk，或改用手动粘贴 Cookie";
 
         /// <summary>检测扫码浏览器是否可用，不启动浏览器或创建扫码会话。</summary>
         public static async Task<bool> IsAvailableAsync(CancellationToken cancellationToken)
         {
-            if (string.Equals(GetSetting("deploy"), "fn", StringComparison.OrdinalIgnoreCase))
-                return false;
+            var (available, _) = await DiagnoseAsync(cancellationToken);
+            return available;
+        }
 
+        /// <summary>检测扫码浏览器是否可用，并在不可用时给出可读原因，便于界面直接提示。</summary>
+        public static async Task<(bool Available, string Reason)> DiagnoseAsync(CancellationToken cancellationToken)
+        {
             var remoteUrl = GetSetting(RemoteUrlKey);
             if (string.IsNullOrWhiteSpace(remoteUrl))
-                return !string.IsNullOrEmpty(FindLocalBrowser());
+            {
+                var local = FindLocalBrowser();
+                return local != null
+                    ? (true, null)
+                    : (false, NoBrowserMessage);
+            }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
             try
             {
                 var url = await ResolveRemoteWebSocketUrlAsync(remoteUrl.Trim(), timeout.Token);
                 await using var client = await CdpClient.ConnectAsync(url, timeout.Token);
-                return true;
+                return (true, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
-                return false;
+                var hint = File.Exists("/var/run/docker.sock")
+                    ? "扫码容器没有起来，可查看下方启动日志定位原因"
+                    : "未检测到 Docker，无法自动准备扫码容器";
+                var detail = ReadProvisionLog();
+                var message = $"连不上扫码浏览器 {remoteUrl}：{ex.Message}。{hint}";
+                if (!string.IsNullOrWhiteSpace(detail))
+                    message += "；启动日志：" + detail;
+                return (false, message);
             }
         }
 
@@ -147,6 +163,33 @@ namespace dy.net.utils
             return await LaunchLocalAsync(executable, cancellationToken);
         }
 
+        /// <summary>
+        /// 读取 cmd/main 里准备扫码容器时写的日志，定位拉镜像或建容器失败的原因。
+        /// </summary>
+        private static string ReadProvisionLog()
+        {
+            try
+            {
+                var dir = Environment.GetEnvironmentVariable("TRIM_PKGVAR");
+                if (string.IsNullOrEmpty(dir))
+                    return null;
+                var file = Path.Combine(dir, "qr-browser.log");
+                if (!File.Exists(file))
+                    return null;
+
+                var lines = File.ReadAllLines(file)
+                    .Where(line => !string.IsNullOrWhiteSpace(line))
+                    .Select(line => line.Length > 160 ? line.Substring(0, 160) : line)
+                    .TakeLast(3)
+                    .ToList();
+                return lines.Count == 0 ? null : string.Join(" | ", lines);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static string GetSetting(string key)
         {
             try
@@ -161,8 +204,10 @@ namespace dy.net.utils
 
         public static string FindLocalBrowser()
         {
+            // 随 fpk 一起分发的内置无头浏览器，优先使用，不依赖 Docker 或系统浏览器
             var candidates = new List<string>
             {
+                Path.Combine(AppContext.BaseDirectory, "qr-browser", "chrome-headless-shell"),
                 GetSetting(LocalPathKey),
                 Environment.GetEnvironmentVariable("CHROME_PATH"),
                 Environment.GetEnvironmentVariable("CHROME_BIN")
@@ -238,6 +283,13 @@ namespace dy.net.utils
                 // 容器内通常以 root 运行且 /dev/shm 很小
                 startInfo.ArgumentList.Add("--no-sandbox");
                 startInfo.ArgumentList.Add("--disable-dev-shm-usage");
+            }
+            // 可选：通过环境变量追加浏览器参数（例如内网代理），默认不启用
+            var extraArgs = Environment.GetEnvironmentVariable("DYSYNC_QR_BROWSER_ARGS");
+            if (!string.IsNullOrWhiteSpace(extraArgs))
+            {
+                foreach (var arg in extraArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    startInfo.ArgumentList.Add(arg);
             }
             startInfo.ArgumentList.Add("about:blank");
 

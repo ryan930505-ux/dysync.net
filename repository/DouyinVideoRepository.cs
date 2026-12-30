@@ -199,6 +199,51 @@ namespace dy.net.repository
                 .ToListAsync();
         }
 
+        public async Task<List<DouyinCollectionCardDto>> GetCollectionCardsAsync(string cookieId)
+        {
+            var rows = await BuildFeedQuery(new DouyinFeedRequestDto { CookieId = cookieId })
+                .Where(x => x.ViedoType == VideoTypeEnum.dy_collects || x.ViedoType == VideoTypeEnum.dy_custom_collect)
+                .OrderBy(x => x.SyncTime, OrderByType.Desc)
+                .Select(x => new DouyinVideo { Id = x.Id, CateId = x.CateId, CateXId = x.CateXId, ViedoType = x.ViedoType })
+                .ToListAsync();
+            var categories = await Db.Queryable<DouyinCollectCate>()
+                .Where(x => x.CateType == VideoTypeEnum.dy_custom_collect)
+                .WhereIF(!string.IsNullOrWhiteSpace(cookieId), x => x.CookieId == cookieId)
+                .ToListAsync();
+
+            string RowKey(DouyinVideo row)
+            {
+                if (row.ViedoType == VideoTypeEnum.dy_collects) return "default";
+                if (!string.IsNullOrWhiteSpace((string)row.CateXId)) return (string)row.CateXId;
+                if (!string.IsNullOrWhiteSpace((string)row.CateId)) return (string)row.CateId;
+                return "ungrouped";
+            }
+
+            var names = new Dictionary<string, string>();
+            foreach (var category in categories)
+            {
+                var key = !string.IsNullOrWhiteSpace(category.XId) ? category.XId : category.Id;
+                if (!string.IsNullOrWhiteSpace(key)) names[key] = category.Name;
+            }
+
+            var groups = rows.GroupBy(x => RowKey(x)).ToDictionary(x => x.Key, x => x.ToList());
+            foreach (var key in names.Keys)
+                if (!groups.ContainsKey(key)) groups[key] = new List<DouyinVideo>();
+
+            return groups.Select(group => new DouyinCollectionCardDto
+            {
+                Id = group.Key,
+                Name = group.Key == "default" ? "默认收藏夹" :
+                    group.Key == "ungrouped" ? "未分组收藏" :
+                    names.TryGetValue(group.Key, out var name) ? name : "收藏夹",
+                Count = group.Value.Count,
+                CoverIds = group.Value.Select(x => x.Id).Where(x => !string.IsNullOrWhiteSpace(x)).Take(6).ToList()
+            })
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Name)
+            .ToList();
+        }
+
         private ISugarQueryable<DouyinVideo> BuildFeedQuery(DouyinFeedRequestDto dto)
         {
             // 一个分类最多对应两种视频类型（收藏 = 默认收藏夹 + 自定义收藏夹）
@@ -211,6 +256,11 @@ namespace dy.net.repository
                 .WhereIF(types != null, x => x.ViedoType == firstType || x.ViedoType == secondType)
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.CookieId), x => x.CookieId == dto.CookieId)
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.AuthorId), x => x.AuthorId == dto.AuthorId)
+                .WhereIF(dto.CollectionId == "default", x => x.ViedoType == VideoTypeEnum.dy_collects)
+                .WhereIF(dto.CollectionId == "ungrouped", x => x.ViedoType == VideoTypeEnum.dy_custom_collect &&
+                    (x.CateXId == null || x.CateXId == "") && (x.CateId == null || x.CateId == ""))
+                .WhereIF(!string.IsNullOrWhiteSpace(dto.CollectionId) && dto.CollectionId != "default" && dto.CollectionId != "ungrouped",
+                    x => x.ViedoType == VideoTypeEnum.dy_custom_collect && (x.CateXId == dto.CollectionId || x.CateId == dto.CollectionId))
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.Keyword),
                     x => x.VideoTitle.Contains(dto.Keyword) || x.Author.Contains(dto.Keyword));
         }

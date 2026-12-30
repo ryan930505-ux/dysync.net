@@ -1,4 +1,4 @@
-using dy.net.model.dto;
+﻿using dy.net.model.dto;
 using dy.net.model.entity;
 using dy.net.service;
 using dy.net.utils;
@@ -127,6 +127,14 @@ namespace dy.net.Controllers
         public async Task<IActionResult> GetFeedSummaryAsync([FromQuery] string cookieId, [FromQuery] string authorId = null)
         {
             return ApiResult.Success(await douyinVideoService.GetFeedSummaryAsync(cookieId, authorId));
+        }
+
+        /// <summary>同步记录的收藏夹卡片及本地封面。</summary>
+        [Authorize]
+        [HttpGet("collections")]
+        public async Task<IActionResult> GetCollectionCardsAsync([FromQuery] string cookieId)
+        {
+            return ApiResult.Success(await douyinVideoService.GetCollectionCardsAsync(cookieId));
         }
 
         /// <summary>
@@ -710,6 +718,13 @@ namespace dy.net.Controllers
                 return BadRequest("days 仅支持 0（全部）、7、30");
             try { return ApiResult.Success(await douyinVideoService.GetTagBubbles(days)); }
             catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }
+        }
+
+        [HttpGet("sync-activity")]
+        public async Task<IActionResult> SyncActivity([FromQuery] int days = 365)
+        {
+            try { return ApiResult.Success(await douyinVideoService.GetSyncActivity(days)); }
+            catch (Exception ex) { return ApiResult.Fail(ex.Message); }
         }
 
         [HttpGet("chart/{day}")]

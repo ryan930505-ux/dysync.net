@@ -48,6 +48,34 @@
                 </a-form-item>
               </div>
             </div>
+            <div class="form-section blacklist-section">
+              <h3 class="section-title">下载黑名单</h3>
+              <a-form-item label="黑名单关键词" :wrapper-col="{ span: 20 }">
+                <div class="blacklist-editor">
+                  <a-select
+                    v-model:value="blockKeywordTags"
+                    mode="tags"
+                    class="blacklist-tags"
+                    :open="false"
+                    :token-separators="blockKeywordSeparators"
+                    placeholder="输入关键词后按回车；逗号、分号、竖线或换行也能分隔"
+                    @blur="flushBlockKeywordsSave"
+                  />
+                  <div class="blacklist-meta">
+                    <span v-if="blockKeywordsSaveState === 'saving'">正在自动保存…</span>
+                    <span v-else-if="blockKeywordsSaveState === 'dirty'">等待自动保存…</span>
+                    <span v-else-if="blockKeywordsSaveState === 'error'" class="save-error">自动保存失败，请点击重试</span>
+                    <span v-else>已自动保存</span>
+                    <a-button type="link" size="small" :disabled="!blockKeywordTags.length" @click="clearBlockKeywords">批量清空</a-button>
+                    <a-button v-if="blockKeywordsSaveState === 'error'" type="link" size="small" @click="flushBlockKeywordsSave">重试</a-button>
+                  </div>
+                  <div class="blacklist-help">
+                    <InfoCircleOutlined />
+                    <span>每个关键词都是独立标签，可单独删除；数量和总长度不限。标题包含任意关键词的视频会跳过下载。</span>
+                  </div>
+                </div>
+              </a-form-item>
+            </div>
           </div>
         </section>
         <section v-show="activeSettingsTab === 'download'" id="settings-panel-download" role="tabpanel" aria-labelledby="settings-tab-download">
@@ -499,6 +527,7 @@ interface FormState {
   KeepDynamicVideo: boolean; // 补充原有缺失字段
   OnlySyncNew: boolean;
   DebugLogEnabled: boolean;
+  BlockKeywords: string;
   VideoQuality: number;
   VideoEncoder: number;
   CloseNfo: boolean;
@@ -536,6 +565,7 @@ const formState: UnwrapRef<FormState> = reactive({
   KeepDynamicVideo: false, // 初始化缺失字段
   OnlySyncNew: false,
   DebugLogEnabled: true,
+  BlockKeywords: '',
   VideoQuality: 0,
   VideoEncoder: 265,
   CloseNfo: false,
@@ -629,6 +659,72 @@ const rules: Record<string, Rule[]> = {
   FullFollowedTitleTemplate: [{ max: 200, message: '完整模板字符串长度不能超过200个字符', trigger: 'change' }],
 };
 
+// 黑名单使用标签编辑器，支持回车和常见分隔符；修改后自动独立保存。
+const blockKeywordSeparators = ['\n', '\r', ',', '，', ';', '；', '|'];
+const blockKeywordTags = ref<string[]>([]);
+const blockKeywordsSaveState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved');
+let blockKeywordsReady = false;
+let blockKeywordsSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let blockKeywordsRevision = 0;
+
+const parseBlockKeywordTags = (raw: unknown) => String(raw || '')
+  .split(/[\n\r,，;；|]+/)
+  .map(item => item.trim())
+  .filter(Boolean)
+  .filter((item, index, all) => all.findIndex(other => other.toLowerCase() === item.toLowerCase()) === index);
+
+watch(blockKeywordTags, (tags) => {
+  formState.BlockKeywords = tags.join('\n');
+  if (!blockKeywordsReady) return;
+  blockKeywordsRevision++;
+  blockKeywordsSaveState.value = 'dirty';
+  if (blockKeywordsSaveTimer) clearTimeout(blockKeywordsSaveTimer);
+  blockKeywordsSaveTimer = setTimeout(() => { void saveBlockKeywords(); }, 600);
+}, { deep: true });
+
+async function saveBlockKeywords() {
+  if (blockKeywordsSaveTimer) {
+    clearTimeout(blockKeywordsSaveTimer);
+    blockKeywordsSaveTimer = undefined;
+  }
+  const revision = blockKeywordsRevision;
+  const keywords = blockKeywordTags.value.join('\n');
+  blockKeywordsSaveState.value = 'saving';
+  try {
+    const res = await useApiStore().apiUpdateBlockKeywords(keywords);
+    if (res.code !== 0 || res.data === false) throw new Error(res.message || '保存失败');
+    if (revision === blockKeywordsRevision) {
+      formState.BlockKeywords = keywords;
+      blockKeywordsSaveState.value = 'saved';
+    } else {
+      blockKeywordsSaveState.value = 'dirty';
+      blockKeywordsSaveTimer = setTimeout(() => { void saveBlockKeywords(); }, 300);
+    }
+  } catch (error) {
+    console.error('自动保存黑名单失败:', error);
+    if (revision === blockKeywordsRevision) blockKeywordsSaveState.value = 'error';
+  }
+}
+
+function flushBlockKeywordsSave() {
+  if (!blockKeywordsReady) return;
+  void saveBlockKeywords();
+}
+
+function clearBlockKeywords() {
+  Modal.confirm({
+    title: '清空全部黑名单关键词？',
+    content: `将删除当前 ${blockKeywordTags.value.length} 个关键词，清空后会自动保存。`,
+    okText: '全部清空',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: () => {
+      blockKeywordTags.value = [];
+      flushBlockKeywordsSave();
+    },
+  });
+}
+
 // 布局配置
 const labelCol = { style: { width: '150px', textAlign: 'right' } };
 const wrapperCol = { span: 12 };
@@ -639,6 +735,10 @@ const getConfig = () => {
     .apiGetConfig()
     .then((res) => {
       if (res.code === 0) {
+        blockKeywordsReady = false;
+        blockKeywordTags.value = parseBlockKeywordTags(res.data.blockKeywords);
+        blockKeywordsSaveState.value = 'saved';
+        nextTick(() => { blockKeywordsReady = true; });
         const fullTemplate = res.data.FullFollowedTitleTemplate || res.data.followedTitleTemplate || '';
         const parsedTemplateArr = parseTemplateToArr(fullTemplate);
 
@@ -664,6 +764,7 @@ const getConfig = () => {
           KeepDynamicVideo: res.data.keepDynamicVideo || false, // 补充赋值
           OnlySyncNew: res.data.onlySyncNew,
           DebugLogEnabled: res.data.debugLogEnabled ?? true,
+          BlockKeywords: res.data.blockKeywords || '',
           VideoQuality: res.data.videoQuality ?? 0,
           VideoEncoder: res.data.videoEncoder ?? 265,
           CloseNfo: res.data.closeNfo,
@@ -987,6 +1088,20 @@ const renfo = () => {
   });
 };
 </script>
+
+<style scoped>
+.blacklist-section :deep(.ant-form-item) { margin-bottom: 0; }
+.blacklist-section :deep(.ant-form-item-control-input-content) { align-items: flex-start; }
+.blacklist-editor { width: 100%; min-width: 0; flex: 1 1 auto; }
+.blacklist-tags { width: 100%; min-height: 42px; }
+.blacklist-tags :deep(.ant-select-selection-overflow) { padding: 4px; }
+.blacklist-tags :deep(.ant-select-selection-item) { margin: 3px 6px 3px 0; border-radius: 6px; }
+.blacklist-meta { display: flex; align-items: center; min-height: 28px; gap: 4px; color: #8b95a7; font-size: 12px; }
+.blacklist-meta .save-error { color: #ef4444; }
+.blacklist-meta .ant-btn { padding-inline: 6px; }
+.blacklist-help { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; color: #8b95a7; font-size: 12px; line-height: 1.6; }
+.blacklist-help .anticon { margin-top: 4px; color: #60a5fa; }
+</style>
 
 <style lang='less' scoped>
 @primary-color: #1890ff;
