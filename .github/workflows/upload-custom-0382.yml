@@ -1,0 +1,29 @@
+name: upload-custom-0382
+on:
+  push:
+    branches: [ci-upload-0382]
+permissions:
+  contents: write
+jobs:
+  apply-patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout upstream base
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - name: Apply customization commits and push branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "ryan930505-ux"
+          git config user.email "314000156+ryan930505-ux@users.noreply.github.com"
+          curl -fL --retry 3 --connect-timeout 20 \
+            "https://aka.doubaocdn.com/s/zdsPHhwVDa" \
+            -o /tmp/dy-0.3.82.patch
+          git checkout -B feat/fnos-custom-0.3.82
+          git am --keep-cr /tmp/dy-0.3.82.patch
+          git push origin HEAD:refs/heads/feat/fnos-custom-0.3.82 --force
+          echo "Pushed commit: $(git rev-parse HEAD)"
