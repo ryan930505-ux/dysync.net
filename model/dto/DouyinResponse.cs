@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using System.Text.Json.Serialization;
+using dy.net.utils;
 
 namespace dy.net.model.dto
 {
@@ -132,13 +133,14 @@ namespace dy.net.model.dto
         /// <returns>IActionResult</returns>
         public static IActionResult Fail<T>(string message = "请求失败", int businessCode = ResponseCode.ServerError, T data = default)
         {
+            var text = AppVersion.PrefixError(message);
             var response = new DouyinApiResponse<T>
             {
                 Code = businessCode,
                 Data = data,
-                Message = message,
-                Error = message,
-                Msg = message,
+                Message = text,
+                Error = text,
+                Msg = text,
             };
             return new OkObjectResult(response);
         }

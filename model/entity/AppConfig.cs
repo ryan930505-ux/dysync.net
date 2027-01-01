@@ -98,6 +98,10 @@ namespace dy.net.model.entity
         public int ActiveMixStorageRootIndex { get; set; }
         public int ActiveSeriesStorageRootIndex { get; set; }
 
+        /// <summary>开启后新下载视频直接放入博主/收藏夹目录，不再为每个视频创建标题子目录。</summary>
+        [SugarColumn(IsNullable = true)]
+        public bool FlatVideoStorage { get; set; }
+
         /// <summary>
         /// 去重优先级配置，json字符串格式存储
         /// </summary>
@@ -158,6 +162,22 @@ namespace dy.net.model.entity
         /// </summary>
         [SugarColumn(ColumnDataType = "TEXT", Length = -1, IsNullable = true)]
         public string BlockKeywords { get; set; }
+
+        /// <summary>飞牛 FPK 直播录屏保存目录；为空时使用应用数据目录下的 live-recordings。</summary>
+        [SugarColumn(Length = 2000, IsNullable = true)]
+        public string LiveRecordPath { get; set; }
+
+        /// <summary>直播录制画质偏好：ORIGIN / FULL_HD1 / HD1 / SD1 / SD2</summary>
+        [SugarColumn(Length = 30, IsNullable = true)]
+        public string LiveQuality { get; set; }
+
+        /// <summary>开播轮询间隔（秒）</summary>
+        [SugarColumn(IsNullable = true)]
+        public int? LivePollIntervalSeconds { get; set; }
+
+        /// <summary>直播录制格式：mp4 或 flv（默认 mp4）</summary>
+        [SugarColumn(Length = 10, IsNullable = true)]
+        public string LiveFormat { get; set; }
     }
 
 }

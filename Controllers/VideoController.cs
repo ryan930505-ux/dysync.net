@@ -1,4 +1,5 @@
-﻿using dy.net.model.dto;
+﻿using System.IO.Compression;
+using dy.net.model.dto;
 using dy.net.model.entity;
 using dy.net.service;
 using dy.net.utils;
@@ -15,15 +16,72 @@ namespace dy.net.Controllers
         private readonly DouyinVideoService douyinVideoService;
         private readonly DouyinCommonService douyinCommonService;
         private readonly DouyinFollowService douyinFollowService;
+        private readonly DouyinCloudReviewService cloudReviewService;
 
         public VideoController(
             DouyinVideoService dyCollectVideoService,
             DouyinCommonService douyinCommonService,
-            DouyinFollowService douyinFollowService)
+            DouyinFollowService douyinFollowService,
+            DouyinCloudReviewService cloudReviewService)
         {
             this.douyinVideoService = dyCollectVideoService;
             this.douyinCommonService = douyinCommonService;
             this.douyinFollowService = douyinFollowService;
+            this.cloudReviewService = cloudReviewService;
+        }
+
+        /// <summary>抓取抖音端喜欢/收藏清单数量，并找出抖音已取消但本地还在的视频</summary>
+        [HttpGet("cloud-overview")]
+        public async Task<IActionResult> GetCloudOverviewAsync([FromQuery] string cookieId, [FromQuery] bool refresh = false)
+        {
+            try { return ApiResult.Success(await cloudReviewService.GetCloudOverviewAsync(cookieId, HttpContext.RequestAborted, refresh)); }
+            catch (ArgumentException ex) { return ApiResult.Fail(ex.Message); }
+            catch (Exception ex) { return ApiResult.Fail("抓取抖音清单失败：" + ex.Message); }
+        }
+
+        /// <summary>重置喜欢/收藏历史补齐进度，下一轮同步重新扫描全部页面补齐遗漏作品</summary>
+        [HttpPost("cloud-overview/reset-backfill")]
+        public async Task<IActionResult> ResetBackfillProgressAsync([FromBody] DouyinBackfillResetRequestDto dto)
+        {
+            try { return ApiResult.Success(await cloudReviewService.ResetBackfillProgressAsync(dto?.CookieId, dto?.Type ?? "collect", HttpContext.RequestAborted)); }
+            catch (ArgumentException ex) { return ApiResult.Fail(ex.Message); }
+            catch (Exception ex) { return ApiResult.Fail("重置补齐进度失败：" + ex.Message); }
+        }
+
+        /// <summary>开始 / 继续随机复习，返回上次看到的位置</summary>
+        [HttpPost("review/start")]
+        public async Task<IActionResult> StartReviewAsync([FromBody] DouyinReviewStartRequestDto dto)
+        {
+            try { return ApiResult.Success(await cloudReviewService.StartReviewAsync(dto, HttpContext.RequestAborted)); }
+            catch (Exception ex) { return ApiResult.Fail("开始随机复习失败：" + ex.Message); }
+        }
+
+        /// <summary>加载随机复习队列的下一批视频</summary>
+        [HttpPost("review/more")]
+        public async Task<IActionResult> GetReviewMoreAsync([FromBody] DouyinReviewMoreRequestDto dto)
+        {
+            try { return ApiResult.Success(await cloudReviewService.GetReviewMoreAsync(dto, HttpContext.RequestAborted)); }
+            catch (Exception ex) { return ApiResult.Fail("加载复习视频失败：" + ex.Message); }
+        }
+
+        /// <summary>保存当前看到哪条视频以及播放进度</summary>
+        [HttpPost("review/progress")]
+        public async Task<IActionResult> SaveReviewProgressAsync([FromBody] DouyinReviewProgressRequestDto dto)
+        {
+            await cloudReviewService.SaveReviewProgressAsync(dto, HttpContext.RequestAborted);
+            return ApiResult.Success(true);
+        }
+
+        /// <summary>当前范围的随机复习进度</summary>
+        [HttpGet("review/status")]
+        public async Task<IActionResult> GetReviewStatusAsync(
+            [FromQuery] string cookieId,
+            [FromQuery] string authorId,
+            [FromQuery] string type,
+            [FromQuery] string collectionId,
+            [FromQuery] string keyword)
+        {
+            return ApiResult.Success(await cloudReviewService.GetReviewStatusAsync(cookieId, authorId, type, collectionId, keyword));
         }
         /// <summary>
         /// 分页查询收藏视频
@@ -132,9 +190,9 @@ namespace dy.net.Controllers
         /// <summary>同步记录的收藏夹卡片及本地封面。</summary>
         [Authorize]
         [HttpGet("collections")]
-        public async Task<IActionResult> GetCollectionCardsAsync([FromQuery] string cookieId)
+        public async Task<IActionResult> GetCollectionCardsAsync([FromQuery] string cookieId, [FromQuery] string type = null)
         {
-            return ApiResult.Success(await douyinVideoService.GetCollectionCardsAsync(cookieId));
+            return ApiResult.Success(await douyinVideoService.GetCollectionCardsAsync(cookieId, type));
         }
 
         /// <summary>
@@ -297,6 +355,71 @@ namespace dy.net.Controllers
         {
             var (list, totalCount) = await douyinVideoService.SearchAuthorOptionsAsync(keyword, take);
             return ApiResult.Success(new { data = list, total = totalCount });
+        }
+
+        /// <summary>
+        /// 批量下载选中的视频到本地（浏览器接收 zip，服务器只读文件不删除）
+        /// </summary>
+        [HttpPost("batch-download")]
+        public async Task<IActionResult> BatchDownloadToLocal([FromBody] ReDownViedoDto dto)
+        {
+            var ids = (dto?.Ids ?? new List<string>())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim())
+                .Distinct()
+                .ToList();
+            if (ids.Count == 0) return ApiResult.Fail("请先选择要下载的视频");
+
+            var files = new List<(string Path, string Name)>();
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in ids)
+            {
+                var video = await douyinVideoService.GetById(id);
+                if (video == null) continue;
+                string fullPath;
+                try { fullPath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径"); }
+                catch (UserPathException) { continue; }
+                if (!System.IO.File.Exists(fullPath)) continue;
+
+                var author = SanitizeZipName(video.Author);
+                var title = SanitizeZipName(video.VideoTitle);
+                var baseName = string.Join("-", new[] { author, title }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                if (string.IsNullOrWhiteSpace(baseName)) baseName = Path.GetFileNameWithoutExtension(fullPath);
+                if (string.IsNullOrWhiteSpace(baseName)) baseName = id;
+                if (baseName.Length > 80) baseName = baseName.Substring(0, 80);
+                var ext = Path.GetExtension(fullPath);
+                if (string.IsNullOrWhiteSpace(ext)) ext = ".mp4";
+                var name = baseName + ext;
+                var index = 2;
+                while (!usedNames.Add(name))
+                {
+                    name = $"{baseName}({index++}){ext}";
+                }
+                files.Add((fullPath, name));
+            }
+
+            if (files.Count == 0) return ApiResult.Fail("选中的视频文件不存在或无法读取");
+
+            Response.ContentType = "application/zip";
+            Response.Headers["Content-Disposition"] = $"attachment; filename=\"douyin-videos-{DateTime.Now:yyyyMMdd-HHmmss}.zip\"";
+            Response.Headers["Cache-Control"] = "no-store";
+            using var archive = new ZipArchive(Response.Body, ZipArchiveMode.Create, leaveOpen: true);
+            foreach (var file in files)
+            {
+                var entry = archive.CreateEntry(file.Name, CompressionLevel.NoCompression);
+                await using var entryStream = entry.Open();
+                await using var fileStream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+                await fileStream.CopyToAsync(entryStream, HttpContext.RequestAborted);
+            }
+            return new EmptyResult();
+        }
+
+        private static string SanitizeZipName(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+            var invalid = Path.GetInvalidFileNameChars();
+            var chars = value.Trim().Select(ch => invalid.Contains(ch) || ch == '/' || ch == '\\' || char.IsControl(ch) ? '_' : ch).ToArray();
+            return new string(chars).Trim().TrimEnd('.');
         }
 
         /// <summary>
@@ -549,14 +672,16 @@ namespace dy.net.Controllers
         [HttpPost("vdelete/batch")]
         public async Task<IActionResult> BathRealDelete(ReDownViedoDto dto)
         {
-            var result = await douyinVideoService.RealDeleteVideos(dto.Ids);
+            var errors = new List<string>();
+            var result = await douyinVideoService.RealDeleteVideos(dto.Ids, errors);
             if (result)
             {
-                return ApiResult.Success(true);
+                return ApiResult.Success(true, "视频及关联文件已删除");
             }
             else
             {
-                return ApiResult.Fail("错误");
+                var message = errors.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "部分视频删除失败，文件可能被占用或无权限，请重试";
+                return ApiResult.Fail(message);
             }
         }
 
@@ -575,14 +700,15 @@ namespace dy.net.Controllers
             }
             else
             {
-                var res = await douyinVideoService.RealDeleteVideos(new List<string> { vid });
+                var errors = new List<string>();
+                var res = await douyinVideoService.RealDeleteVideos(new List<string> { vid }, errors);
                 if (res)
                 {
                     return ApiResult.Success("删除成功");
                 }
                 else
                 {
-                    return ApiResult.Fail("删除失败");
+                    return ApiResult.Fail(errors.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "删除失败");
                 }
             }
         }
@@ -607,14 +733,16 @@ namespace dy.net.Controllers
             var videos = await douyinVideoService.GetByAuthorId(uperUid);
             if (videos != null && videos.Any())
             {
-                var res = await douyinVideoService.RealDeleteVideos(videos.Select(x => x.Id).ToList());
+                var errors = new List<string>();
+                var res = await douyinVideoService.RealDeleteVideos(videos.Select(x => x.Id).ToList(), errors);
                 if (res)
                 {
                     return ApiResult.Success("删除成功");
                 }
                 else
                 {
-                    return ApiResult.Fail("删除失败");
+                    var message = errors.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "部分视频删除失败，已保留未删除记录";
+                    return ApiResult.Fail(message);
                 }
             }
             return ApiResult.Fail("未找到该博主视频");
@@ -739,14 +867,6 @@ namespace dy.net.Controllers
             {
                 return ApiResult.Fail(ex.Message);
             }
-        }
-
-        [HttpGet("/Move")]
-        public async Task<IActionResult> Move()
-        {
-            await douyinVideoService.HandOldFolderVideos();
-
-            return ApiResult.Success(DateTime.Now);
         }
     }
 }

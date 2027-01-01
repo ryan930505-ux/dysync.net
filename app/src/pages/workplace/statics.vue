@@ -4,7 +4,7 @@
       <AuroraOverview v-if="aurora" :total="totalVideos" :size="fileSizeTotal" :categories="categories" />
       <section class="stats-overview">
         <div v-if="aurora" class="chart-card secondary-card main-card stats-right">
-          <TagBubbleChart v-model:days="bubbleDays" :data="bubbleData" :status="bubbleStatus" />
+          <TagBubbleChart v-model:days="bubbleDays" :data="bubbleData" :status="bubbleStatus" @select="openTagVideos" />
           <a-button type="text" shape="circle" class="fullscreen-btn" aria-label="放大气泡图" @click="openFullChart(true)">
             <FullscreenOutlined />
           </a-button>
@@ -12,7 +12,7 @@
         <div class="chart-card secondary-card main-card stats-right">
           <strong v-if="aurora" class="trend-title">近30天 · 同步趋势</strong>
           <div v-show="showTrend" class="chart-container" ref="chartRef"></div>
-          <TagBubbleChart v-model:days="bubbleDays" v-if="!showTrend" :data="bubbleData" :status="bubbleStatus" />
+          <TagBubbleChart v-model:days="bubbleDays" v-if="!showTrend" :data="bubbleData" :status="bubbleStatus" @select="openTagVideos" />
           <a-button v-if="!aurora" type="text" shape="circle" class="fullscreen-btn switch-chart"
             :title="switchTitle" :aria-label="switchTitle" @click="bubbleMode = !bubbleMode">
             <LineChartOutlined v-if="bubbleMode" />
@@ -118,6 +118,54 @@
 
       </section>
 
+      <!-- 抖音清单下载进度 -->
+      <section class="cloud-progress-card">
+        <div class="cloud-progress-head">
+          <div>
+            <strong>抖音清单下载进度</strong>
+            <span v-if="cloudFetchedAt" class="cloud-progress-time">更新于 {{ cloudFetchedAt }}</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+            <button type="button" class="cloud-progress-refresh" :disabled="cloudLoading" @click="loadCloudProgress(true)">
+              {{ cloudLoading ? '抓取中…' : '刷新清单' }}
+            </button>
+            <button v-if="cloudData?.missingVideos?.length" type="button" class="cloud-progress-refresh" :disabled="resettingCloud" @click="resetCloudBackfill">
+              {{ resettingCloud ? '重置中…' : '重新补齐缺失' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="cloudError" class="cloud-progress-error">{{ cloudError }}</div>
+        <div v-else-if="cloudData" class="cloud-progress-lists">
+          <div v-for="row in cloudRows" :key="row.key" class="cloud-progress-row">
+            <div class="cloud-progress-info">
+              <span class="cloud-row-label">
+                <LikeOutlined v-if="row.icon === 'like'" />
+                <StarOutlined v-else-if="row.icon === 'star'" />
+                <HeartOutlined v-else-if="row.icon === 'heart'" />
+                <GiftOutlined v-else-if="row.icon === 'gift'" />
+                <FireOutlined v-else-if="row.icon === 'fire'" />
+                {{ row.label }}
+              </span>
+              <b>{{ row.downloaded }} <small>/ {{ row.total }} {{ row.key === 'follow' ? '已同步' : '已下载' }}</small></b>
+            </div>
+            <div class="cloud-progress-bar"><i :style="{ width: row.percent + '%' }"></i></div>
+            <span class="cloud-progress-sub">{{ row.error ? ('未获取到抖音清单：' + row.error) : row.sub }}</span>
+          </div>
+          <div v-if="cloudData.missingVideos?.length" style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(128,128,128,.25);font-size:12px;line-height:1.5">
+            <div style="font-weight:600;margin-bottom:4px">未下载明细（{{ cloudData.missingVideos.length }} 条）</div>
+            <div v-for="m in cloudData.missingVideos.slice(0, 12)" :key="m.type + m.awemeId" style="display:flex;gap:8px;padding:3px 0;align-items:flex-start">
+              <span style="flex:0 0 auto;opacity:.75">{{ m.typeName }} · {{ m.author || '未知作者' }}</span>
+              <span style="flex:1 1 auto;min-width:0;word-break:break-all">{{ m.title || m.awemeId }}</span>
+              <span style="flex:0 0 auto;max-width:46%;opacity:.8">{{ m.reason }}</span>
+            </div>
+            <div v-if="cloudData.missingVideos.length > 12" style="opacity:.7">还有 {{ cloudData.missingVideos.length - 12 }} 条未显示</div>
+            <div style="opacity:.75;margin-top:4px">点「重新补齐缺失」会重置历史补齐进度，下一轮收藏/喜欢同步会从头核对并补下未命中的作品。</div>
+          </div>
+        </div>
+        <div v-else-if="cloudLoading" class="cloud-progress-loading">正在抓取抖音清单与关注进度，数量多时需要稍等…</div>
+        <div v-else class="cloud-progress-loading">如需查看抖音端喜欢/收藏/关注/合集/短剧清单进度，请手动点击右上角「刷新清单」</div>
+      </section>
+
       <!-- 一年活跃度 -->
       <ActivityHeatmap />
 
@@ -180,7 +228,7 @@
     <!-- 新增：全屏图表模态窗口 -->
     <a-modal v-model:visible="showFullChartModal" :title="bubbleMode ? '分类同步气泡图' : '近30天同步曲线图'" width="80%" destroyOnClose @resize="handleFullChartResize" @cancel="destroyFullChart">
       <div class="expanded-chart">
-        <TagBubbleChart v-model:days="bubbleDays" v-if="bubbleMode" :data="bubbleData" :status="bubbleStatus" expanded />
+        <TagBubbleChart v-model:days="bubbleDays" v-if="bubbleMode" :data="bubbleData" :status="bubbleStatus" expanded @select="openTagVideos" />
         <div v-else class="full-chart-container" ref="fullChartRef"></div>
         <a-button type="text" shape="circle" class="fullscreen-btn switch-chart"
           :title="switchTitle" :aria-label="switchTitle" @click="bubbleMode = !bubbleMode">
@@ -193,6 +241,7 @@
 </template>
 
 <script lang="ts" setup>
+import { HeartOutlined, GiftOutlined, FireOutlined, LikeOutlined, StarOutlined } from '@ant-design/icons-vue';
 import { computed, ref, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { useApiStore } from '@/store';
 import http from '@/store/http';
@@ -227,6 +276,10 @@ watch([() => aurora.value || bubbleMode.value, bubbleDays], async ([active, days
   }
 }, { immediate: true });
 const switchTitle = computed(() => bubbleMode.value ? '切换到同步折线图' : '切换到分类气泡图');
+function openTagVideos(tag: string) {
+  showFullChartModal.value = false;
+  router.push({ path: '/workplace', query: { tag } });
+}
 
 // 类型接口不变
 interface Author {
@@ -637,10 +690,91 @@ watch([fullChartRef, showFullChartModal, syncData], ([el, open], _, cleanup) => 
   });
 }, { flush: 'post' });
 
+interface CloudProgressList { cloudTotal: number; downloaded: number; notDownloaded: number; localVideoCount?: number; error?: string }
+interface CloudMissingVideo { awemeId: string; title?: string; author?: string; type?: string; typeName?: string; reason?: string }
+interface CloudProgressData {
+  favorite: CloudProgressList;
+  collect: CloudProgressList;
+  follow?: CloudProgressList;
+  mix?: CloudProgressList;
+  series?: CloudProgressList;
+  missingVideos?: CloudMissingVideo[];
+  accountName?: string;
+  fetchedAt?: string;
+  warning?: string;
+}
+const cloudData = ref<CloudProgressData | null>(null);
+const cloudLoading = ref(false);
+const resettingCloud = ref(false);
+const cloudError = ref('');
+const cloudFetchedAt = ref('');
+const cloudRows = computed(() => {
+  const data = cloudData.value;
+  if (!data) return [];
+  const build = (key: string, label: string, icon: string, item?: CloudProgressList, unit = '条') => {
+    const total = item?.cloudTotal || 0;
+    const downloaded = item?.downloaded || 0;
+    const missing = item?.notDownloaded ?? Math.max(0, total - downloaded);
+    return {
+      key,
+      label,
+      icon,
+      total,
+      downloaded,
+      missing,
+      percent: total > 0 ? Math.round(Math.min(1, downloaded / total) * 100) : 0,
+      sub: key === 'follow'
+        ? `已同步 ${downloaded} 位博主 · 未同步 ${missing} 位 · 共关注 ${total} 位 · 本地关注视频 ${item?.localVideoCount || 0} 条`
+        : `已下载 ${downloaded} ${unit} · 未下载 ${missing} ${unit} · 一共 ${total} ${unit}`,
+      error: item?.error,
+    };
+  };
+  return [
+    build('favorite', '我喜欢的', 'like', data.favorite),
+    build('collect', '我收藏的', 'star', data.collect),
+    build('follow', '我关注的', 'heart', data.follow, '位'),
+    build('mix', '合集', 'gift', data.mix, '集'),
+    build('series', '短剧', 'fire', data.series, '集'),
+  ];
+});
+async function loadCloudProgress(refresh = false) {
+  if (cloudLoading.value) return;
+  cloudLoading.value = true;
+  cloudError.value = '';
+  try {
+    const res: any = await useApiStore().CloudOverview(undefined, refresh);
+    if (res.code !== 0) throw new Error(res.message || '抓取失败');
+    cloudData.value = res.data;
+    cloudFetchedAt.value = res.data?.fetchedAt ? new Date(res.data.fetchedAt).toLocaleString() : '';
+  } catch (error: any) {
+    cloudError.value = error?.message || '抓取抖音清单失败，请稍后重试';
+  } finally {
+    cloudLoading.value = false;
+  }
+}
+async function resetCloudBackfill() {
+  if (resettingCloud.value) return;
+  resettingCloud.value = true;
+  try {
+    const api = useApiStore();
+    await Promise.all([
+      api.ResetCloudBackfill({ type: 'favorite' }),
+      api.ResetCloudBackfill({ type: 'collect' }),
+    ]);
+    message.success('已重置喜欢/收藏补齐进度，下一轮同步会重新核对并补齐缺失作品');
+    await loadCloudProgress(true);
+  } catch (error: any) {
+    message.error(error?.message || '重置补齐进度失败，请稍后重试');
+  } finally {
+    resettingCloud.value = false;
+  }
+}
+
 onMounted(async () => {
   if (chartRef.value) chartObserver.observe(chartRef.value);
   if (showTrend.value) generateSyncData();
   await Promise.all([loadDashboardData(), loadAuthors(true), checkStatisticsSetup()]);
+  // 抖音清单抓取耗时且会请求抖音接口：只在用户手动点击「刷新清单」时执行，不再进入页面自动抓取。
   await nextTick();
   authorObserver = new IntersectionObserver(
     (entries) => {
@@ -759,7 +893,7 @@ const handleDeleteItem = (item: Author) => {
           .DeleteByAuthor(item.uperId!)
           .then((res) => {
             res.code === 0
-              ? (message.success('操作已提交，可稍后去日志查看结果'), resolve(true))
+              ? (message.success(res.message || '博主视频及本地文件已删除'), resolve(true))
               : (message.error('删除失败：' + (res.message || '未知错误')), reject(false));
           })
           .catch((err) => {
@@ -1521,5 +1655,36 @@ html.dark-mode .fullscreen-btn:hover {
 @container (max-width: 420px) {
   .modern .author-card { grid-template-columns:26px minmax(0,1fr) 32%; }
 }
+
+.cloud-progress-card {
+  margin: 0 0 20px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: #fff;
+  border-top: 4px solid #722ed1;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  color: #1f2430;
+}
+html.dark-mode .cloud-progress-card { background: rgba(30, 30, 50, 0.9); color: #eaeaea; border-color: rgba(255, 255, 255, 0.1); }
+.cloud-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.cloud-progress-head strong { font-size: 15px; }
+.cloud-progress-time { margin-left: 10px; font-size: 12px; opacity: .65; }
+.cloud-progress-refresh { padding: 6px 14px; color: #fff; background: #722ed1; border: 0; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.cloud-progress-refresh:disabled { opacity: .55; cursor: default; }
+.cloud-progress-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.cloud-progress-row { padding: 12px 14px; border-radius: 10px; background: rgba(114, 46, 209, 0.05); }
+.cloud-progress-info { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.cloud-progress-info b { font-size: 20px; color: #722ed1; }
+.cloud-progress-info small { font-size: 12px; font-weight: 400; opacity: .65; }
+.cloud-progress-bar { height: 8px; border-radius: 999px; background: rgba(114, 46, 209, 0.12); overflow: hidden; }
+.cloud-progress-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #9254de, #722ed1); transition: width .4s ease; }
+.cloud-progress-sub { display: block; margin-top: 8px; font-size: 12px; opacity: .7; }
+.cloud-progress-error { color: #e5484d; font-size: 13px; padding: 8px 0; }
+.cloud-progress-loading { font-size: 13px; opacity: .65; padding: 6px 0; }
+@media (max-width: 640px) { .cloud-progress-lists { grid-template-columns: 1fr; } }
 </style>
 
+
+<style scoped>
+.cloud-row-label { display: inline-flex; align-items: center; gap: 4px; }
+</style>

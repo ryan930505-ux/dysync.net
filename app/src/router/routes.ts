@@ -1,56 +1,15 @@
 import { RouteRecordRaw } from 'vue-router';
 
 const routes: RouteRecordRaw[] = [
-
   {
     path: '/',
-    name: 'login',
-    redirect: '/login',
+    redirect: '/dashboard',
     meta: {
-      title: '登录',
+      title: '首页',
       renderMenu: false,
       icon: 'CreditCardOutlined',
     },
-    children: null,
-    component: () => import('@/pages/login'),
   },
-  {
-    path: '/',
-    name: 'mobile',
-    redirect: '/mobile',
-    meta: {
-      title: '移动端首页',
-      renderMenu: false,
-      icon: 'CreditCardOutlined',
-    },
-    children: null,
-    component: () => import('@/pages/mobile/MobileDashboard.vue'),
-  },
-
-  {
-    path: '/',
-    name: 'init',
-    redirect: '/init',
-    meta: {
-      title: '初始化',
-      renderMenu: false,
-      icon: 'CreditCardOutlined',
-    },
-    children: null,
-    component: () => import('@/pages/desk/index.vue'),
-  },
-  // {
-  //   path: '/',
-  //   name: 'init',
-  //   redirect: '/init',
-  //   meta: {
-  //     title: '初始化',
-  //     renderMenu: false,
-  //     icon: 'CreditCardOutlined',
-  //   },
-  //   children: null,
-  //   component: () => import('@/pages/init'),
-  // },
 
   {
     path: '/front',
@@ -70,18 +29,6 @@ const routes: RouteRecordRaw[] = [
           cacheable: false,
         },
         component: () => import('@/pages/login'),
-      },
-      {
-        path: '/mobile',
-        name: 'mobile',
-        meta: {
-          icon: 'LoginOutlined',
-          view: 'blank',
-          target: '_blank',
-          cacheable: false,
-        },
-        children: null,
-        component: () => import('@/pages/mobile/MobileDashboard.vue'),
       },
       {
         path: '/init',
@@ -118,17 +65,6 @@ const routes: RouteRecordRaw[] = [
         },
         component: () => import('@/pages/feed/index.vue'),
       },
-      // {
-      //   path: '/init',
-      //   name: '初始化',
-      //   meta: {
-      //     icon: 'LoginOutlined',
-      //     view: 'blank',
-      //     target: '_blank',
-      //     cacheable: false,
-      //   },
-      //   component: () => import('@/pages/init'),
-      // },
     ],
   },
   {
@@ -141,20 +77,6 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/Exp403.vue'),
   },
 
-  // {
-  //   id: 1,
-  //   name: '解析记录',
-  //   title: '解析记录',
-  //   icon: 'DashboardOutlined',
-  //   badge: '',
-  //   target: '_self',
-  //   path: '/workplace',
-  //   component: () => import('@/pages/workplace/Records.vue'),
-  //   renderMenu: true,
-  //   parent: null,
-  //   permission: null,
-  //   cacheable: false,
-  // },
   {
     path: '/dashboard',
     name: '数据看板',
@@ -171,31 +93,44 @@ const routes: RouteRecordRaw[] = [
     path: '/douyin',
     name: '我的抖音',
     meta: {
+      title: '刷视频',
       icon: 'PlayCircleOutlined',
-      view: 'self',
-      target: '_self',
-      renderMenu: false,
-      cacheable: false,
-    },
-    component: () => import('@/pages/feed/index.vue'),
-  },
-  {
-    path: '/workplace',
-    name: '同步记录',
-    meta: {
-      icon: 'SwapOutlined',
       view: 'self',
       target: '_self',
       renderMenu: true,
       cacheable: false,
     },
-    component: () => import('@/pages/workplace/Workplace.vue'),
+    component: () => import('@/pages/douyin/index.vue'),
+  },
+  {
+    path: '/workplace',
+    name: '同步记录',
+    redirect: '/douyin',
+    meta: {
+      icon: 'SwapOutlined',
+      view: 'self',
+      target: '_self',
+      renderMenu: false,
+      cacheable: false,
+    },
+  },
+  {
+    path: '/spark',
+    name: '续火花',
+    meta: { icon: 'FireOutlined', view: 'self', target: '_self', renderMenu: true, cacheable: false },
+    component: () => import('@/pages/spark/index.vue'),
   },
   {
     path: '/audio-exports',
     name: '音频导出',
     meta: { icon: 'CustomerServiceOutlined', view: 'self', target: '_self', renderMenu: true, cacheable: false },
     component: () => import('@/pages/audio/index.vue'),
+  },
+  {
+    path: '/live',
+    name: '直播录屏',
+    meta: { icon: 'VideoCameraOutlined', view: 'self', target: '_self', renderMenu: true, cacheable: false },
+    component: () => import('@/pages/live/index.vue'),
   },
   {
     path: '/follow',
@@ -212,14 +147,14 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/cok',
     name: '抖音授权',
+    redirect: to => ({ path: '/set', query: { ...to.query, tab: 'cookie' } }),
     meta: {
       icon: 'SafetyCertificateOutlined',
       view: 'self',
       target: '_self',
-      renderMenu: true,
+      renderMenu: false,
       cacheable: false,
     },
-    component: () => import('@/pages/cok/Table.vue'),
   },
 
   {
@@ -234,33 +169,6 @@ const routes: RouteRecordRaw[] = [
     },
     component: () => import('@/pages/set/AppSet.vue'),
   },
-  {
-    path: '/database-switch',
-    name: '数据迁移',
-    meta: {
-      icon: 'DatabaseOutlined',
-      view: 'self',
-      target: '_self',
-      renderMenu: true,
-      cacheable: false,
-    },
-    component: () => import('@/pages/database/index.vue'),
-  },
-  // {
-  //   // id: 3,
-  //   name: '系统日志',
-  //   // title: '系统日志',
-  //   icon: 'UnorderedListOutlined',
-  //   badge: '',
-  //   target: '_self',
-  //   path: '/logs',
-  //   component: () => import('@/pages/mylogs/MyLogs.vue'),
-  //   renderMenu: true,
-  //   parent: null,
-  //   permission: null,
-  //   cacheable: false,
-  // },
-
   {
     path: '/logs',
     name: '系统日志',

@@ -3,31 +3,6 @@ import http from './http';
 import { ref, watch } from 'vue';
 import { Response } from '@/types';
 
-// import { RouteOption } from '@/router/interface';
-// import { addRoutes, removeRoute } from '@/router/dynamicRoutes';
-// import { useSettingStore } from './setting';
-// import { RouteRecordRaw, RouteMeta } from 'vue-router';
-// import { useAuthStore } from '@/plugins';
-// import router from '@/router';
-
-// export interface MenuProps {
-//   id?: number;
-//   name: string;
-//   path: string;
-//   title?: string;
-//   icon?: string;
-//   badge?: number | string;
-//   target?: '_self' | '_blank';
-//   link?: string;
-//   component: string;
-//   renderMenu?: boolean;
-//   permission?: string;
-//   parent?: string;
-//   children?: MenuProps[];
-//   cacheable?: boolean;
-//   view?: string;
-// }
-
 export const VERSION_CACHE_UPDATED_EVENT =
   'dysync:version-cache-updated';
 
@@ -217,13 +192,34 @@ export const useApiStore = defineStore('coreapi', () => {
   async function FeedList(params: Record<string, any>) {
     return http.request<any, Response<any>>('/api/video/feed', 'get', params);
   }
+  // 抓取抖音端喜欢/收藏清单统计，并扫描抖音已取消但本地还在的视频
+  async function CloudOverview(cookieId?: string, refresh?: boolean) {
+    return http.request<any, Response<any>>('/api/video/cloud-overview', 'get', { cookieId, refresh: refresh || undefined });
+  }
+  // 重置喜欢/收藏历史补齐进度，下一轮同步会重新扫描全部页面补齐缺失作品
+  async function ResetCloudBackfill(param: Record<string, any>) {
+    return http.request<any, Response<any>>('/api/video/cloud-overview/reset-backfill', 'post_json', param);
+  }
+  // 「刷视频 / 随机复习」：按持久化队列续播
+  async function ReviewStart(param: Record<string, any>) {
+    return http.request<any, Response<any>>('/api/video/review/start', 'post_json', param);
+  }
+  async function ReviewMore(param: Record<string, any>) {
+    return http.request<any, Response<any>>('/api/video/review/more', 'post_json', param);
+  }
+  async function ReviewProgress(param: Record<string, any>) {
+    return http.request<any, Response<any>>('/api/video/review/progress', 'post_json', param, { silent: true } as any);
+  }
+  async function ReviewStatus(params: Record<string, any>) {
+    return http.request<any, Response<any>>('/api/video/review/status', 'get', params);
+  }
   // 「我的抖音」：账号列表和各分类数量，传 authorId 时只统计该博主
   async function FeedSummary(cookieId?: string, authorId?: string) {
     return http.request<any, Response<any>>('/api/video/feed/summary', 'get', { cookieId, authorId });
   }
   // 同步记录：收藏夹卡片
-  async function CollectionCards(cookieId?: string) {
-    return http.request<any, Response<any>>('/api/video/collections', 'get', { cookieId });
+  async function CollectionCards(cookieId?: string, type?: string) {
+    return http.request<any, Response<any>>('/api/video/collections', 'get', { cookieId, type });
   }
   // 「我的抖音」：博主列表
   async function FeedAuthors(params: Record<string, any>) {
@@ -269,24 +265,8 @@ export const useApiStore = defineStore('coreapi', () => {
     });
   }
 
-  async function GetDatabaseStatus() {
-    return http.request<any, Response<any>>('/api/config/database/status', 'get');
-  }
-
-  async function MigrateDatabase(param: object) {
-    return http.request<any, Response<any>>('/api/config/database/migrate', 'post_json', param);
-  }
-
-  async function PrepareDatabaseMigration() {
-    return http.request<any, Response<any>>('/api/config/database/prepare-migration', 'post_json', {});
-  }
-
-  async function GetDatabaseMigrationStatus() {
-    return http.request<any, Response<any>>('/api/config/database/migration/status', 'get');
-  }
-
-  async function SelectSqliteDatabase() {
-    return http.request<any, Response<any>>('/api/config/database/select-sqlite', 'post_json', {});
+  async function DefaultInitConfig() {
+    return http.request<any, Response<any>>('/api/config/default-init', 'get').then(r => r);
   }
 
 
@@ -374,6 +354,10 @@ export const useApiStore = defineStore('coreapi', () => {
     }).finally(() => {
 
     });
+  }
+  //批量下载到本地电脑（返回 zip 文件流）
+  async function BatchDownloadVideos(ids: string[]) {
+    return http.request<any, Blob>('/api/video/batch-download', 'post_json', { ids }, { responseType: 'blob', timeout: 0 } as any);
   }
   //批量删除
   async function BathRealDelete(param: object) {
@@ -793,11 +777,7 @@ export const useApiStore = defineStore('coreapi', () => {
     Renfo,
     // apiUploadAudio,
     AppisInit,
-    GetDatabaseStatus,
-    PrepareDatabaseMigration,
-    MigrateDatabase,
-    GetDatabaseMigrationStatus,
-    SelectSqliteDatabase,
+    DefaultInitConfig,
     DeskInitAsync,
     SwitchCookieStatus,
     FastResetCookie,
@@ -836,6 +816,12 @@ export const useApiStore = defineStore('coreapi', () => {
     AuthorVideoTags,
     AuthorVideoProfile,
     FeedList,
+    CloudOverview,
+    ResetCloudBackfill,
+    ReviewStart,
+    ReviewMore,
+    ReviewProgress,
+    ReviewStatus,
     FeedSummary,
     CollectionCards,
     FeedAuthors,
@@ -846,6 +832,7 @@ export const useApiStore = defineStore('coreapi', () => {
     OpenOrCloseSync,
     OpenOrCloseFullSync,
     ReDownViedos,
+    BatchDownloadVideos,
     DeleteVideo
   };
 });

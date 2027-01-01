@@ -113,6 +113,20 @@ namespace dy.net.service
             return await _followRepository.Sync(followInfos, ck);
         }
 
+        /// <summary>
+        /// 删除本次完整关注列表中已不存在的博主记录（保留手动添加的非关注博主）。
+        /// </summary>
+        public async Task<int> DeleteUnfollowedAsync(string mySelfId, ICollection<string> keepSecUids)
+        {
+            return await _followRepository.DeleteUnfollowedAsync(mySelfId, keepSecUids);
+        }
+
+        public async Task<DouyinFollowed> GetByIdAsync(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            return await _followRepository.GetByIdAsync(id);
+        }
+
         public async Task<DouyinFollowed> GetByUperId(string uperId, string myUid)
         {
             return await _followRepository.GetBySecUId(uperId, myUid);

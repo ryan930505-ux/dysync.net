@@ -21,11 +21,13 @@
 </template>
 
 <script lang="ts" setup>
-import { reactive, ref, computed, onMounted, onUnmounted } from 'vue';
+import { reactive, ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { ConfigProvider as AntConfigProvider } from 'ant-design-vue';
 import zhCN from 'ant-design-vue/es/locale/zh_CN';
 import { useRouter } from 'vue-router';
-import { useAccountStore, useMenuStore, useSettingStore, storeToRefs, useApiStore } from '@/store';
+import { useAccountStore, useSettingStore, storeToRefs, useApiStore } from '@/store';
+import { featureFlags, refreshFeatureFlags } from '@/store/featureFlags';
+import http from '@/store/http';
 import avatar from '@/assets/avatar.png';
 import { PageFooter, HeaderActions } from '@/components/layout';
 import Setting from './components/setting';
@@ -43,8 +45,6 @@ const open = ref(false);
 
 const showSetting = ref(false);
 const router = useRouter();
-
-// useMenuStore().getMenuList();
 
 const { navigation, useTabs, theme, contentClass } = storeToRefs(useSettingStore());
 const themeConfig = computed(() => ({
@@ -93,9 +93,21 @@ function openDashboardFromLogo(event: MouseEvent) {
   }
 }
 
+function syncFeatureMenuAttributes() {
+  document.body.dataset.liveEnabled = String(featureFlags.liveEnabled);
+  document.body.dataset.audioEnabled = String(featureFlags.audioEnabled);
+}
+
+watch(
+  () => [featureFlags.liveEnabled, featureFlags.audioEnabled],
+  syncFeatureMenuAttributes,
+  { immediate: true },
+);
+
 onUnmounted(() => document.removeEventListener('click', openDashboardFromLogo));
 onMounted(() => {
   document.addEventListener('click', openDashboardFromLogo);
+  if (http.checkAuthorization()) void refreshFeatureFlags();
   useApiStore()
     .apiUserInfo()
     .then((res) => {
@@ -141,6 +153,12 @@ onMounted(() => {
   }
 }
 
+/* 抖音授权里关闭对应账号开关后，隐藏大菜单入口；桌面端和手机抽屉共用同一套菜单 DOM。 */
+body[data-live-enabled='false'] .ant-menu-item[data-menu-id='/live'],
+body[data-audio-enabled='false'] .ant-menu-item[data-menu-id='/audio-exports'] {
+  display: none !important;
+}
+
 html {
   width: 100%;
   max-width: 100%;
@@ -171,4 +189,54 @@ body {
     @apply shadow-low rounded-md transition-transform;
   }
 }
+
+
+/* 手机端统一简洁排版：顶栏只保留 Logo、菜单按钮和头像，隐藏多余操作图标与页脚 */
+@media (max-width: 726px) {
+  .stepin-view .stepin-layout {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: none;
+  }
+  .stepin-view .stepin-layout-header {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+  }
+  .stepin-view .stepin-layout-content {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .stepin-view .stepin-view-main {
+    min-width: 0;
+    padding: 10px 10px 16px;
+  }
+  .stepin-view .stepin-header-right .stepin-header-action:not(.personal) {
+    display: none;
+  }
+  .stepin-view .stepin-header-right .username {
+    display: none;
+  }
+  .stepin-view .stepin-view-footer {
+    display: none;
+  }
+  .stepin-view .stats-dashboard {
+    width: 100%;
+    max-width: 100%;
+    padding: 0;
+    box-sizing: border-box;
+  }
+  .stepin-view .stats-dashboard .dashboard-container {
+    width: 100%;
+    max-width: 100%;
+    padding: 0;
+    box-sizing: border-box;
+  }
+}
+
 </style>

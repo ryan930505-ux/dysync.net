@@ -33,6 +33,16 @@ public class DouyinFeedTests : SqliteTestBase
         videos.Add(noFile);
 
         Db.Insertable(videos).ExecuteCommand();
+        Db.Insertable(new DouyinFollowed
+        {
+            Id = "follow-a4",
+            SecUid = "a4",
+            UperId = "a4",
+            UperName = "猫咪博主",
+            mySelfId = "ck1",
+            OpenSync = true,
+            IsNoFollowed = false
+        }).ExecuteCommand();
         Db.Insertable(new List<DouyinCookie>
         {
             new() { Id = "ck1", UserName = "账号一", Status = 1 },
@@ -265,6 +275,65 @@ public class DouyinFeedTests : SqliteTestBase
 
         Assert.Equal(4, total);
         Assert.Equal(new[] { "a4" }, list.Select(x => x.AuthorId).ToArray());
+    }
+
+    [Fact]
+    public async Task DisabledSyncAuthorHistory_StaysInAllVideosAndFollowTab()
+    {
+        Db.Updateable<DouyinFollowed>().SetColumns(x => x.OpenSync == false)
+            .Where(x => x.Id == "follow-a4").ExecuteCommand();
+        var service = CreateService();
+
+        var (all, allTotal) = await service.GetFeedAsync(new DouyinFeedRequestDto { PageSize = 60 });
+        var (follow, followTotal) = await service.GetFeedAsync(new DouyinFeedRequestDto { Type = "follow", PageSize = 60 });
+        var summary = await service.GetFeedSummaryAsync(null);
+
+        Assert.Equal(36, allTotal);
+        Assert.Contains(all, x => x.Id == "follow1");
+        Assert.Equal(1, followTotal);
+        Assert.Contains(follow, x => x.Id == "follow1");
+        Assert.Equal(36, summary.Total);
+        Assert.Equal(1, summary.Follow);
+    }
+
+    [Fact]
+    public async Task Summary_CountsEachVideoOnce_WhenItHasMultipleCategories()
+    {
+        Db.Insertable(new DouyinVideoCategory
+        {
+            Id = "fav1:mix",
+            VideoId = "fav1",
+            AwemeId = "aweme-fav1",
+            CookieId = "ck1",
+            Type = VideoTypeEnum.dy_mix
+        }).ExecuteCommand();
+
+        var summary = await CreateService().GetFeedSummaryAsync(null);
+
+        Assert.Equal(36, summary.Total);
+        // fav1 同时挂到合集分类时，喜欢数量仍只按 fav1/fav2 两条喜欢记录统计，不能因分类关联翻倍。
+        Assert.Equal(2, summary.Favorite);
+        Assert.Equal(2, summary.Mix);
+    }
+
+    [Fact]
+    public async Task RandomPaging_MatchesLegacyShuffleExactly()
+    {
+        var service = CreateService();
+        var (all, _) = await service.GetFeedAsync(new DouyinFeedRequestDto { PageSize = 60, Order = "publish" });
+        var expected = DouyinFeedTypes.Shuffle(all.Select(x => x.Id), 42);
+        var actual = new List<string>();
+        for (var page = 1; page <= 4; page++)
+        {
+            var (items, total) = await service.GetFeedAsync(new DouyinFeedRequestDto
+            {
+                Order = "random", Seed = 42, PageIndex = page, PageSize = 10
+            });
+            Assert.Equal(36, total);
+            actual.AddRange(items.Select(x => x.Id));
+        }
+
+        Assert.Equal(expected, actual);
     }
 
     [Fact]

@@ -862,3 +862,115 @@
     display: none;
   }
 }
+
+/* 顶部账号栏、标签与筛选栏固定，仅下方列表滚动 */
+/* 主内容区是 flex 容器，默认拉伸会让 main 高度只有一屏，导致 sticky 提前失效 */
+.stepin-view-main > .my-douyin {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+  padding-top: 0;
+}
+.my-douyin .md-top {
+  position: sticky;
+  top: -16px;
+  z-index: 30;
+  margin: 0 -4px 12px;
+  padding: 16px 4px 4px;
+  border-radius: 12px;
+  background: #161823;
+}
+
+.my-douyin .md-body {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .my-douyin .md-top {
+    top: -16px;
+    margin: 0 -6px 10px;
+    padding: 16px 6px 6px;
+    border-radius: 0 0 12px 12px;
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
+  }
+
+  .my-douyin .md-top .md-profile {
+    padding-bottom: 10px;
+  }
+
+  .my-douyin .md-top .md-toolbar {
+    margin-top: 6px;
+    padding-top: 0;
+    padding-bottom: 4px;
+  }
+
+  .my-douyin .md-top .md-types {
+    margin-bottom: 6px;
+  }
+}
+
+/* 收藏夹 / 合集 / 关注博主二级分类：单行横向滑动，避免挤占视频区 */
+.md-subfilters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px clamp(12px, 2vw, 24px) 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+
+  &::-webkit-scrollbar { display: none; }
+}
+
+.md-subchip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 6px 12px;
+  border: 1px solid rgba(148, 158, 184, .28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .04);
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  em {
+    font-style: normal;
+    font-size: 11px;
+    opacity: .68;
+  }
+
+  img {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: 0 0 20px;
+  }
+
+  &.active {
+    border-color: #fe2c55;
+    background: rgba(254, 44, 85, .14);
+    color: #ff6b86;
+    font-weight: 600;
+
+    em { opacity: .9; }
+  }
+}
+
+.md-subfilter-hint {
+  flex: 0 0 auto;
+  font-size: 12px;
+  opacity: .55;
+}

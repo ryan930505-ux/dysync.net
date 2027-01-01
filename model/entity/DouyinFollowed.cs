@@ -57,6 +57,10 @@ namespace dy.net.model.entity
         [SugarColumn(IsNullable = true, Length = 500)]
         public string Signature { get; set; }
 
+        /// <summary>当前抖音账号给该博主设置的备注名</summary>
+        [SugarColumn(IsNullable = true, Length = 200)]
+        public string RemarkName { get; set; }
+
         /// <summary>
         /// 同步文件保存路径
         /// </summary>

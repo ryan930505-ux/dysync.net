@@ -19,7 +19,19 @@ namespace dy.net.job
             if (cate != null)
             {
                 var storageBasePath = GetStorageBasePath(cookie, config);
-                var folder = Path.Combine(storageBasePath, DouyinFileNameHelper.SanitizeLinuxFileName(cate.SaveFolder, "", true), DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId, true));
+                var cateFolderName = DouyinFileNameHelper.SanitizeLinuxFileName(cate.SaveFolder, "", true);
+                var collectionFolder = string.IsNullOrWhiteSpace(cateFolderName)
+                    ? storageBasePath
+                    : Path.Combine(storageBasePath, cateFolderName);
+
+                if (config?.FlatVideoStorage == true)
+                {
+                    Directory.CreateDirectory(collectionFolder);
+                    return collectionFolder;
+                }
+
+                var videoFolderName = DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId, true);
+                var folder = Path.Combine(collectionFolder, videoFolderName);
                 if (!Directory.Exists(folder))
                 {
                     Directory.CreateDirectory(folder);
@@ -28,7 +40,7 @@ namespace dy.net.job
                 {
                     //说明文件夹存在，检查里面有没有文件，如果已经有视频文件了，说明视频标题相同，那么应该重新创建文件夹,+id
 
-                    folder = Path.Combine(storageBasePath, DouyinFileNameHelper.SanitizeLinuxFileName(cate.SaveFolder, "", true), DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId, true)+"_"+item.AwemeId);
+                    folder = Path.Combine(collectionFolder, videoFolderName + "_" + item.AwemeId);
                 }
                 return folder;
             }

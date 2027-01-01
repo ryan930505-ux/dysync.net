@@ -1,5 +1,7 @@
 <script lang="ts" setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { Modal, message } from 'ant-design-vue';
+import { useApiStore } from '@/store';
 
 // 与后端 DouyinFeedItemDto 保持一致
 export interface FeedItem {
@@ -9,6 +11,7 @@ export interface FeedItem {
   authorId?: string;
   type?: string;
   typeName?: string;
+  typeNames?: string[];
   createTime?: string;
   resolution?: string;
   isImagePost?: boolean;
@@ -19,16 +22,25 @@ const props = defineProps<{
   startIndex: number;
   total: number;
   hasMore: boolean;
+  startTime?: number;
+  baseOffset?: number;
+  reviewMode?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'close', index: number): void;
   (e: 'load-more'): void;
   (e: 'author', item: FeedItem): void;
+  (e: 'progress', payload: { videoId: string; index: number; time: number; duration: number }): void;
+  (e: 'cycle-complete'): void;
+  (e: 'deleted', id: string): void;
 }>();
 
 const MUTED_KEY = 'dysync:feed:muted';
-const AUTO_NEXT_KEY = 'dysync:feed:autoNext';
+const PLAY_MODE_KEY = 'dysync:feed:playMode';
+type PlayMode = 'list' | 'continuous' | 'random';
+const PLAY_MODES: PlayMode[] = ['list', 'continuous', 'random'];
+const PLAY_MODE_LABELS: Record<PlayMode, string> = { list: '列表播放', continuous: '连续播放', random: '随机播放' };
 // 滚轮和触控板一次滑动会连续触发很多事件，切一条之后锁一小段时间
 const WHEEL_LOCK = 650;
 // 还剩几条没看时提前加载下一页
@@ -51,11 +63,24 @@ function writeFlag(key: string, value: boolean) {
   }
 }
 
+function readPlayMode(): PlayMode {
+  try {
+    const value = localStorage.getItem(PLAY_MODE_KEY) as PlayMode | null;
+    return value && PLAY_MODES.includes(value) ? value : 'list';
+  } catch {
+    return 'list';
+  }
+}
+
+function writePlayMode(value: PlayMode) {
+  try { localStorage.setItem(PLAY_MODE_KEY, value); } catch { /* 忽略 */ }
+}
+
 const scroller = ref<HTMLElement | null>(null);
 const current = ref(Math.min(Math.max(props.startIndex, 0), Math.max(props.items.length - 1, 0)));
 const paused = ref(false);
 const muted = ref(readFlag(MUTED_KEY, false));
-const autoNext = ref(readFlag(AUTO_NEXT_KEY, true));
+const playMode = ref<PlayMode>(readPlayMode());
 // 浏览器不允许带声音自动播放时会被迫静音，这时提示用户点一下开声音
 const forcedMute = ref(false);
 const currentTime = ref(0);
@@ -64,11 +89,14 @@ const seeking = ref(false);
 const titleExpanded = ref(false);
 const failed = reactive<Record<string, boolean>>({});
 const avatarFailed = reactive<Record<string, boolean>>({});
+let initialResumePending = (props.startTime || 0) > 1;
+let lastProgressEmit = 0;
 
 const videoEls = new Map<string, HTMLVideoElement>();
 let scrollFrame = 0;
 let wheelLockedUntil = 0;
 let previousBodyOverflow = '';
+const deleting = ref(false);
 
 const currentItem = computed(() => props.items[current.value]);
 const progress = computed(() => (duration.value > 0 ? Math.min(currentTime.value / duration.value, 1) : 0));
@@ -120,8 +148,10 @@ function syncPlayback() {
 function setCurrent(index: number) {
   if (index === current.value || index < 0 || index >= props.items.length) return;
 
+  const leavingItem = props.items[current.value];
   const leaving = currentVideo();
   if (leaving) {
+    if (leavingItem) emit('progress', { videoId: leavingItem.id, index: current.value, time: leaving.currentTime || 0, duration: duration.value || 0 });
     leaving.pause();
     leaving.currentTime = 0;
   }
@@ -131,6 +161,8 @@ function setCurrent(index: number) {
   currentTime.value = 0;
   duration.value = 0;
   titleExpanded.value = false;
+  const nextItem = props.items[index];
+  if (nextItem) emit('progress', { videoId: nextItem.id, index, time: 0, duration: 0 });
   nextTick(syncPlayback);
 
   if (props.hasMore && index >= props.items.length - LOAD_AHEAD) emit('load-more');
@@ -153,9 +185,32 @@ function onScroll() {
   });
 }
 
+let touchStartY = 0;
+let touchStartX = 0;
+
+function onTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return;
+  touchStartY = e.touches[0].clientY;
+  touchStartX = e.touches[0].clientX;
+}
+
+function onTouchEnd(e: TouchEvent) {
+  if (!e.changedTouches.length) return;
+  const dy = touchStartY - e.changedTouches[0].clientY;
+  const dx = Math.abs(touchStartX - e.changedTouches[0].clientX);
+  // 手机端在最后一条继续上滑：复习模式直接开启下一轮
+  if (dy > 70 && Math.abs(dy) > dx && props.reviewMode && !props.hasMore && current.value >= props.items.length - 1) {
+    emit('cycle-complete');
+  }
+}
+
 function onWheel(e: WheelEvent) {
   if (Math.abs(e.deltaY) < 8 || Date.now() < wheelLockedUntil) return;
   wheelLockedUntil = Date.now() + WHEEL_LOCK;
+  if (e.deltaY > 0 && current.value >= props.items.length - 1 && !props.hasMore && props.reviewMode) {
+    emit('cycle-complete');
+    return;
+  }
   goTo(current.value + (e.deltaY > 0 ? 1 : -1));
 }
 
@@ -179,30 +234,72 @@ function toggleMute() {
   if (el) el.muted = muted.value;
 }
 
-function toggleAutoNext() {
-  autoNext.value = !autoNext.value;
-  writeFlag(AUTO_NEXT_KEY, autoNext.value);
+const playModeLabel = computed(() => PLAY_MODE_LABELS[playMode.value]);
+function cyclePlayMode() {
+  const next = PLAY_MODES[(PLAY_MODES.indexOf(playMode.value) + 1) % PLAY_MODES.length];
+  playMode.value = next;
+  writePlayMode(next);
+  message.info(`已切换为${PLAY_MODE_LABELS[next]}`);
+  if (next === 'random') randomPlay();
+}
+
+function randomNext() {
+  const length = props.items.length;
+  if (length <= 1) {
+    const el = currentVideo();
+    if (el) { el.currentTime = 0; el.play().catch(() => {}); }
+    return;
+  }
+  let next = current.value;
+  while (next === current.value) next = Math.floor(Math.random() * length);
+  goTo(next);
 }
 
 function onTimeUpdate(item: FeedItem, e: Event) {
   if (item.id !== currentItem.value?.id || seeking.value) return;
-  currentTime.value = (e.target as HTMLVideoElement).currentTime;
+  const el = e.target as HTMLVideoElement;
+  currentTime.value = el.currentTime;
+  if (props.reviewMode && Date.now() - lastProgressEmit > 3000) {
+    lastProgressEmit = Date.now();
+    emit('progress', { videoId: item.id, index: current.value, time: el.currentTime || 0, duration: duration.value || 0 });
+  }
 }
 
 function onMetadata(item: FeedItem, e: Event) {
   if (item.id !== currentItem.value?.id) return;
-  const value = (e.target as HTMLVideoElement).duration;
+  const el = e.target as HTMLVideoElement;
+  const value = el.duration;
   duration.value = Number.isFinite(value) ? value : 0;
+  if (initialResumePending && item.id === props.items[0]?.id) {
+    initialResumePending = false;
+    const start = props.startTime || 0;
+    if (start > 1 && (!Number.isFinite(value) || start < value - 0.5)) {
+      el.currentTime = start;
+      currentTime.value = start;
+    }
+  }
 }
 
 function onEnded(item: FeedItem) {
   if (item.id !== currentItem.value?.id) return;
-  if (autoNext.value && current.value < props.items.length - 1) {
+  if (props.reviewMode && current.value >= props.items.length - 1 && !props.hasMore) {
+    emit('cycle-complete');
+    return;
+  }
+  if (playMode.value === 'random') {
+    randomNext();
+    return;
+  }
+  if (current.value < props.items.length - 1 || props.hasMore) {
     goTo(current.value + 1);
     return;
   }
+  if (playMode.value === 'continuous' && props.items.length > 0) {
+    goTo(0);
+    return;
+  }
 
-  // 单条循环，或者已经是最后一条：从头再放
+  // 列表播放到最后一条：从头重放当前这条
   const el = currentVideo();
   if (el) {
     el.currentTime = 0;
@@ -254,7 +351,11 @@ function onKeydown(e: KeyboardEvent) {
     case 'ArrowDown':
     case 'PageDown':
       e.preventDefault();
-      goTo(current.value + 1);
+      if (current.value >= props.items.length - 1 && !props.hasMore && props.reviewMode) {
+        emit('cycle-complete');
+      } else {
+        goTo(current.value + 1);
+      }
       break;
     case 'ArrowUp':
     case 'PageUp':
@@ -286,7 +387,63 @@ function onResize() {
   goTo(current.value, false);
 }
 
+function randomPlay() {
+  const length = props.items.length;
+  if (length <= 1) {
+    message.info('当前列表只有一条视频');
+    return;
+  }
+  let next = current.value;
+  while (next === current.value) next = Math.floor(Math.random() * length);
+  goTo(next);
+}
+
+function deleteCurrent() {
+  const item = currentItem.value;
+  if (!item || deleting.value) return;
+  Modal.confirm({
+    title: '删除这条视频？',
+    content: `会删除本地视频文件「${item.title || '无标题'}」和记录，并加入不再下载名单。此操作不可撤销。`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    async onOk() {
+      deleting.value = true;
+      try {
+        const res = await useApiStore().BathRealDelete({ ids: [item.id] });
+        if (res.code !== 0) throw new Error(res.message || '删除失败');
+        message.success('已删除这条视频');
+        const deletedIndex = current.value;
+        emit('deleted', item.id);
+        await nextTick();
+        if (!props.items.length) {
+          emit('close', 0);
+          return;
+        }
+        current.value = Math.min(deletedIndex, props.items.length - 1);
+        currentTime.value = 0;
+        duration.value = 0;
+        paused.value = false;
+        titleExpanded.value = false;
+        const nextItem = props.items[current.value];
+        if (nextItem) emit('progress', { videoId: nextItem.id, index: current.value, time: 0, duration: 0 });
+        await nextTick();
+        goTo(current.value, false);
+        syncPlayback();
+      } catch (error: any) {
+        if (error?.message && error.message !== 'cancel') message.error(error.message || '删除失败');
+        throw error;
+      } finally {
+        deleting.value = false;
+      }
+    },
+  });
+}
+
 function close() {
+  const item = currentItem.value;
+  const el = currentVideo();
+  if (item && el) emit('progress', { videoId: item.id, index: current.value, time: el.currentTime || 0, duration: duration.value || 0 });
   emit('close', current.value);
 }
 
@@ -341,7 +498,7 @@ onBeforeUnmount(() => {
 <template>
   <teleport to="body">
     <div class="feed-player" role="dialog" aria-modal="true" aria-label="视频播放">
-      <div ref="scroller" class="feed-scroller" @scroll.passive="onScroll" @wheel.prevent="onWheel">
+      <div ref="scroller" class="feed-scroller" @scroll.passive="onScroll" @wheel.prevent="onWheel" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
         <section v-for="(item, index) in props.items" :key="item.id" class="feed-slide">
           <template v-if="isNear(index)">
             <img class="feed-backdrop" :src="coverUrl(item)" alt="" referrerpolicy="no-referrer" @error="hideImage" />
@@ -377,7 +534,7 @@ onBeforeUnmount(() => {
               <p class="feed-title" :class="{ expanded: titleExpanded }" @click="titleExpanded = !titleExpanded">{{ item.title || '无标题' }}</p>
               <div class="feed-meta">
                 <span v-if="formatDate(item.createTime)">{{ formatDate(item.createTime) }}</span>
-                <span v-if="item.typeName">{{ item.typeName }}</span>
+                <span v-if="item.typeNames?.length || item.typeName">{{ (item.typeNames?.length ? item.typeNames : [item.typeName]).join(' · ') }}</span>
                 <span v-if="item.isImagePost">图文</span>
                 <span v-if="item.resolution">{{ item.resolution }}</span>
               </div>
@@ -399,11 +556,24 @@ onBeforeUnmount(() => {
                 <span>{{ muted ? '已静音' : '声音' }}</span>
               </button>
 
-              <button type="button" class="feed-action" :class="{ off: !autoNext }" @click="toggleAutoNext">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button type="button" class="feed-action" :title="`当前：${playModeLabel}，点击切换`" :aria-label="`播放模式：${playModeLabel}，点击切换`" @click="cyclePlayMode">
+                <svg v-if="playMode === 'random'" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 18h2.5c2 0 3.5-1.3 4.8-3.2l5.4-7.6c1.3-1.9 2.8-3.2 4.8-3.2H22" /><path d="m19 2 3 2-3 2" /><path d="M2 6h2.5c2 0 3.5 1.3 4.8 3.2" /><path d="M13.5 14.8c1.3 1.9 2.8 3.2 4.8 3.2H22" /><path d="m19 16 3 2-3 2" />
+                </svg>
+                <svg v-else-if="playMode === 'continuous'" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M17 2l4 4-4 4" /><path d="M3 11V9a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v2a4 4 0 0 1-4 4H3" />
                 </svg>
-                <span>{{ autoNext ? '连播' : '单条循环' }}</span>
+                <svg v-else viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 6h16" /><path d="M4 12h16" /><path d="M4 18h10" /><path d="m17 16 3 2-3 2" />
+                </svg>
+                <span>{{ playModeLabel }}</span>
+              </button>
+
+              <button type="button" class="feed-action feed-delete" :disabled="deleting" aria-label="删除这条视频" @click="deleteCurrent">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" />
+                </svg>
+                <span>删除</span>
               </button>
 
               <button type="button" class="feed-action feed-nav" :disabled="current === 0" aria-label="上一条" @click="goTo(current - 1)">
@@ -424,7 +594,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg>
         </button>
         <button v-if="forcedMute" type="button" class="feed-unmute" @click="toggleMute">点这里开启声音</button>
-        <span v-if="props.items.length" class="feed-counter">{{ current + 1 }} / {{ Math.max(props.total, props.items.length) }}</span>
+        <span v-if="props.items.length" class="feed-counter">{{ (props.baseOffset || 0) + current + 1 }} / {{ Math.max(props.total, props.items.length) }}</span>
       </header>
 
       <footer v-if="currentItem && !failed[currentItem.id]" class="feed-progress" :class="{ seeking }">
@@ -668,6 +838,10 @@ onBeforeUnmount(() => {
     opacity: 0.3;
     cursor: default;
   }
+}
+
+.feed-delete {
+  color: #ff8a96;
 }
 
 // 触屏设备靠手指上下滑，不需要上一条/下一条按钮

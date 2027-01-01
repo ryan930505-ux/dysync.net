@@ -67,6 +67,9 @@ namespace dy.net.job
             if (!Directory.Exists(rootFolder)) Directory.CreateDirectory(rootFolder);
             #endregion
 
+            if (config?.FlatVideoStorage == true)
+                return rootFolder;
+
             var sampleName = DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId, true);
             var (existingName, _) = douyinVideoService.GetUperLastViedoFileName(item.Author.Uid, sampleName);
             var fileNameFolder = string.IsNullOrWhiteSpace(existingName) ? sampleName : existingName;

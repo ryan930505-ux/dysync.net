@@ -13,7 +13,16 @@ public static class AudioExportQueue
     public static async Task<int> EnqueueAutomaticAsync(ISqlSugarClient db, DouyinCollectCate category, IEnumerable<string> awemeIds)
     {
         if (category?.CateType != VideoTypeEnum.dy_custom_collect || !category.AutoExportAudio) return 0;
-        var ids = awemeIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+        return await EnqueueAsync(db, awemeIds);
+    }
+
+    /// <summary>抖音授权账号开启「音频导出」后，把该账号本次下载的视频加入自动导出队列。</summary>
+    public static Task<int> EnqueueAutomaticForAccountAsync(ISqlSugarClient db, IEnumerable<string> awemeIds)
+        => EnqueueAsync(db, awemeIds);
+
+    private static async Task<int> EnqueueAsync(ISqlSugarClient db, IEnumerable<string> awemeIds)
+    {
+        var ids = (awemeIds ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
         if (ids.Count == 0) return 0;
         await CreateGate.WaitAsync();
         try

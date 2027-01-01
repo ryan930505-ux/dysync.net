@@ -52,8 +52,8 @@ namespace dy.net.Controllers
         [HttpGet("sync")]
         public async Task<IActionResult> SyncFollowList()
         {
-            //后台异步
-            _douyinQuartzJobService.StartFollowJobOnceAsync();
+            var started = await _douyinQuartzJobService.StartFollowJobOnceAsync();
+            if (!started) return ApiResult.Fail("关注同步任务启动失败，请查看服务日志");
             await Task.Delay(1000);
             return ApiResult.Success();
         }
@@ -93,7 +93,8 @@ namespace dy.net.Controllers
                 }
             }
             var result = await _douyinFollowService.OpenOrCloseSync(dto);
-            return ApiResult.SuccOrFail(result, result);
+            if (!result) return ApiResult.Fail("保存失败");
+            return ApiResult.Success(true, "保存成功，将在下次任务执行时生效");
         }
 
         /// <summary>

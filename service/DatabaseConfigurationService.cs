@@ -27,17 +27,9 @@ namespace dy.net.service
 
         public string SettingsFilePath => Path.Combine(_databaseDirectory, SettingsFileName);
 
-        public string MigrationStatusFilePath =>
-            Path.Combine(_databaseDirectory, "database-migration-status.json");
-
-        public string MigrationHistoryFilePath =>
-            Path.Combine(_databaseDirectory, "database-migration-history.json");
-
         public bool HasDockerDatabaseOverride =>
             string.Equals(_configuration["deploy"], "docker", StringComparison.OrdinalIgnoreCase) &&
             DockerDatabaseKeys.Any(key => !string.IsNullOrWhiteSpace(_configuration[key]));
-
-        public bool HasPersistedSelection => File.Exists(SettingsFilePath) || HasDockerDatabaseOverride;
 
         private static readonly string[] DockerDatabaseKeys =
         {
@@ -125,15 +117,13 @@ namespace dy.net.service
                 port = parsedPort;
             }
 
-            return CreateTargetSettings(new DatabaseMigrationRequest
-            {
-                DbType = normalizedType,
-                Host = _configuration["DB_HOST"],
-                Port = port,
-                DatabaseName = _configuration["DB_NAME"],
-                UserName = _configuration["DB_USER"],
-                Password = _configuration["DB_PASSWORD"]
-            });
+            return CreateExternalTargetSettings(
+                normalizedType,
+                _configuration["DB_HOST"],
+                port,
+                _configuration["DB_NAME"],
+                _configuration["DB_USER"],
+                _configuration["DB_PASSWORD"]);
         }
 
         public DatabaseSettings CreateTargetSettings(string dbType, string connectionString)
@@ -147,69 +137,60 @@ namespace dy.net.service
             return settings;
         }
 
-        public DatabaseSettings CreateTargetSettings(DatabaseMigrationRequest request)
+        private DatabaseSettings CreateExternalTargetSettings(
+            string dbType,
+            string host,
+            int? port,
+            string databaseName,
+            string userName,
+            string password)
         {
-            if (request == null)
-            {
-                throw new ArgumentException("数据库配置不能为空");
-            }
-
-            if (!DatabaseKinds.IsSupported(request.DbType))
-            {
-                throw new ArgumentException("迁移目标仅支持 Sqlite、MySql 和 PostgreSql");
-            }
-
-            if (!string.IsNullOrWhiteSpace(request.ConnectionString))
-            {
-                return CreateTargetSettings(request.DbType, request.ConnectionString);
-            }
-
-            var normalizedType = DatabaseKinds.Normalize(request.DbType);
+            var normalizedType = DatabaseKinds.Normalize(dbType);
             if (normalizedType == DatabaseKinds.Sqlite)
             {
-                return CreateTargetSettings(
-                    DatabaseKinds.Sqlite,
-                    CreateSqliteMigrationConnectionString());
+                return CreateTargetSettings(normalizedType, CreateSqliteConnectionString());
             }
-            if (string.IsNullOrWhiteSpace(request.Host) ||
-                string.IsNullOrWhiteSpace(request.UserName) ||
-                string.IsNullOrWhiteSpace(request.Password))
+
+            if (string.IsNullOrWhiteSpace(host) ||
+                string.IsNullOrWhiteSpace(userName) ||
+                string.IsNullOrWhiteSpace(password))
             {
                 throw new ArgumentException("Host、账号和密码不能为空");
             }
 
-            var port = request.Port ??
+            var resolvedPort = port ??
                 (normalizedType == DatabaseKinds.MySql ? 3306 : 5432);
-            if (port <= 0 || port > 65535)
+            if (resolvedPort <= 0 || resolvedPort > 65535)
             {
                 throw new ArgumentException("数据库端口必须在 1-65535 之间");
             }
 
-            var databaseName = string.IsNullOrWhiteSpace(request.DatabaseName)
+            var resolvedDatabaseName = string.IsNullOrWhiteSpace(databaseName)
                 ? "dysync"
-                : request.DatabaseName.Trim();
-            if (databaseName.Length > 63 ||
-                !Regex.IsMatch(databaseName, "^[A-Za-z0-9_-]+$"))
+                : databaseName.Trim();
+            if (resolvedDatabaseName.Length > 63 ||
+                !Regex.IsMatch(resolvedDatabaseName, "^[A-Za-z0-9_-]+$"))
             {
                 throw new ArgumentException("数据库名只能包含字母、数字、下划线和短横线，且不能超过 63 个字符");
             }
+
             var builder = new DbConnectionStringBuilder();
             if (normalizedType == DatabaseKinds.MySql)
             {
-                builder["Server"] = request.Host.Trim();
-                builder["Port"] = port;
-                builder["Database"] = databaseName;
-                builder["Uid"] = request.UserName.Trim();
-                builder["Pwd"] = request.Password;
+                builder["Server"] = host.Trim();
+                builder["Port"] = resolvedPort;
+                builder["Database"] = resolvedDatabaseName;
+                builder["Uid"] = userName.Trim();
+                builder["Pwd"] = password;
                 builder["Charset"] = "utf8mb4";
             }
             else
             {
-                builder["Host"] = request.Host.Trim();
-                builder["Port"] = port;
-                builder["Database"] = databaseName;
-                builder["Username"] = request.UserName.Trim();
-                builder["Password"] = request.Password;
+                builder["Host"] = host.Trim();
+                builder["Port"] = resolvedPort;
+                builder["Database"] = resolvedDatabaseName;
+                builder["Username"] = userName.Trim();
+                builder["Password"] = password;
             }
 
             return CreateTargetSettings(normalizedType, builder.ConnectionString);
@@ -278,17 +259,6 @@ namespace dy.net.service
             Directory.CreateDirectory(_databaseDirectory);
             var dbFilePath = Path.Combine(_databaseDirectory, "dy.sqlite");
             return $"DataSource={dbFilePath}";
-        }
-
-        /// <summary>
-        /// Creates a new SQLite target path for a database migration. A fresh file is used
-        /// so an old dy.sqlite left behind by an earlier migration is never overwritten.
-        /// </summary>
-        public string CreateSqliteMigrationConnectionString()
-        {
-            Directory.CreateDirectory(_databaseDirectory);
-            var fileName = $"dy-{DateTime.UtcNow:yyyyMMddHHmmssfff}.sqlite";
-            return $"DataSource={Path.Combine(_databaseDirectory, fileName)}";
         }
 
         public static DbType ToSqlSugarDbType(string dbType) =>

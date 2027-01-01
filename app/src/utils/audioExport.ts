@@ -21,6 +21,12 @@ export const audioExportHistory = (videoId: string) =>
   http.request<any, Response<AudioExportRecord[]>>('/api/audio-exports/video/' + encodeURIComponent(videoId), 'get');
 export const listAudioExports = (page: number, pageSize: number, filters: Record<string, string> = {}) =>
   http.request<any, Response<{ records: AudioExportRecord[]; total: number }>>('/api/audio-exports', 'get', { page, pageSize, ...filters }, { silent: true } as any);
+export const batchReExportAudioExports = (ids: string[]) =>
+  http.request<any, Response<{ queued: number; skipped: number; failed: number }>>('/api/audio-exports/batch/reexport', 'post_json', { ids });
+export const batchDeleteAudioExports = (ids: string[]) =>
+  http.request<any, Response<{ deleted: number; skipped: number }>>('/api/audio-exports/batch/delete', 'post_json', { ids });
+export const batchDownloadAudioExports = (ids: string[]) =>
+  http.request<any, Blob>('/api/audio-exports/batch/download', 'get', { ids: ids.join(',') }, { responseType: 'blob', timeout: 0 } as any);
 export const fetchAudioExport = (record: AudioExportRecord, cancelToken?: CancelToken) =>
   http.request<any, Blob>(`/api/audio-exports/${encodeURIComponent(record.id)}/download`, 'get', undefined, { responseType: 'blob', cancelToken });
 export async function downloadAudioExport(record: AudioExportRecord) {

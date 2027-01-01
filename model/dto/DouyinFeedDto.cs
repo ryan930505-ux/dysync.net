@@ -25,6 +25,11 @@ namespace dy.net.model.dto
         public string Keyword { get; set; }
 
         /// <summary>
+        /// 按一级分类（Tag1）筛选；「未分类」表示 Tag1 为空
+        /// </summary>
+        public string Tag { get; set; }
+
+        /// <summary>
         /// 排序：latest（同步时间，默认）/ publish（发布时间）/ random（随机）
         /// </summary>
         public string Order { get; set; }
@@ -59,6 +64,9 @@ namespace dy.net.model.dto
 
         public string TypeName { get; set; }
 
+        /// <summary>同一作品所属的全部可见分类（喜欢、收藏、关注、合集、短剧），磁盘文件仍只保留一份</summary>
+        public List<string> TypeNames { get; set; } = new List<string>();
+
         /// <summary>
         /// 作者发布时间
         /// </summary>
@@ -88,6 +96,9 @@ namespace dy.net.model.dto
         public int Count { get; set; }
 
         public List<string> CoverIds { get; set; } = new List<string>();
+
+        /// <summary>用于卡片封面的代表性视频 Id。</summary>
+        public string SampleVideoId { get; set; }
     }
 
     /// <summary>
@@ -101,6 +112,12 @@ namespace dy.net.model.dto
         /// 按博主名称搜索
         /// </summary>
         public string Keyword { get; set; }
+
+        /// <summary>分类：follow / collect / mix 等；关注博主分类只统计当前分类下有本地视频的作者。</summary>
+        public string Type { get; set; }
+
+        /// <summary>收藏夹/合集 Id，配合 Type 使用。</summary>
+        public string CollectionId { get; set; }
 
         /// <summary>
         /// 排序：count（视频数，默认）/ latest（最近同步）/ name（名称）
@@ -127,6 +144,9 @@ namespace dy.net.model.dto
         public int Count { get; set; }
 
         public DateTime LatestSyncTime { get; set; }
+
+        /// <summary>该博主最新一条视频的发布时间，用于「最近更新」排序</summary>
+        public DateTime LatestCreateTime { get; set; }
 
         /// <summary>
         /// 该博主最近同步的一条视频，前端用它的头像和封面代表这位博主
@@ -155,6 +175,9 @@ namespace dy.net.model.dto
         public int Collect { get; set; }
 
         public int Follow { get; set; }
+
+        /// <summary>实际关注博主数量（不含手动添加且已取关的博主）。</summary>
+        public int FollowAuthors { get; set; }
 
         public int Mix { get; set; }
 

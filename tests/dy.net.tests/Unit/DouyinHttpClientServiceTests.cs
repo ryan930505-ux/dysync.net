@@ -39,8 +39,8 @@ public class DouyinHttpClientServiceTests
     [Fact]
     public async Task CompletesWhenDataKeepsArrivingBeyondTheIdleTimeout()
     {
-        byte[] expected = { 1, 2, 3, 4, 5, 6 };
-        using var service = new DouyinHttpClientService(new ClientFactory(() => new SlowStream(expected)));
+        var expected = Enumerable.Range(1, 30).Select(i => (byte)i).ToArray();
+        using var service = new DouyinHttpClientService(new ClientFactory(() => new SlowStream(expected, TimeSpan.FromMilliseconds(20))));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var path = Path.Combine(Path.GetTempPath(), $"dysync-download-{Guid.NewGuid():N}.mp4");
 
@@ -48,7 +48,7 @@ public class DouyinHttpClientServiceTests
         {
             var result = await service.DownloadAsync(VideoUrl, path, "test=1",
                 cancellationToken: cancellation.Token,
-                streamTimeout: TimeSpan.FromMilliseconds(500),
+                streamTimeout: TimeSpan.FromMilliseconds(250),
                 maxRetryCount: 1);
 
             Assert.True(result.Success);
@@ -88,14 +88,14 @@ public class DouyinHttpClientServiceTests
         }
     }
 
-    private sealed class SlowStream(byte[] data) : MemoryStream(data)
+    private sealed class SlowStream(byte[] data, TimeSpan delay) : MemoryStream(data)
     {
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             if (Position == Length)
                 return 0;
 
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+            await Task.Delay(delay, cancellationToken);
             return await base.ReadAsync(buffer, offset, Math.Min(count, 1), cancellationToken);
         }
     }

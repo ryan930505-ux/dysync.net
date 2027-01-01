@@ -9,9 +9,9 @@
       </div>
       <div class="search-area">
 
-        仅显示未开启同步的<a-switch v-model:checked="quaryData.unOpen" @change="onSyncFilterChange" size="small" />
-        显示已开启同步的<a-switch v-model:checked="quaryData.openSync" @change="onSyncFilterChange" size="small" />
-        显示已开启全同步的<a-switch v-model:checked="quaryData.fullSync" @change="onSyncFilterChange" size="small" />
+        <label class="follow-filter-item"><span>未开启同步</span><a-switch v-model:checked="quaryData.unOpen" @change="onSyncFilterChange" size="small" /></label>
+        <label class="follow-filter-item"><span>已开启同步</span><a-switch v-model:checked="quaryData.openSync" @change="onSyncFilterChange" size="small" /></label>
+        <label class="follow-filter-item"><span>全量同步</span><a-switch v-model:checked="quaryData.fullSync" @change="onSyncFilterChange" size="small" /></label>
         <!-- 搜索按钮 -->
         <a-button type="default" class="search-btn" @click="toggleSearchInput">
           <CloseOutlined v-if="searchInputVisible" />
@@ -37,7 +37,7 @@
         </a-button>
       </div>
     </div>
-    <a-table class="follow-record-table" size="small" bordered row-key="id" :columns="followColumns" :data-source="currentTabData" :pagination="followPagination" :loading="loading" table-layout="fixed" :scroll="{ x: 1120 }" @change="changeFollowPage">
+    <a-table class="follow-record-table" size="small" bordered row-key="id" :columns="followColumns" :data-source="currentTabData" :pagination="followPagination" :loading="loading" table-layout="fixed" @change="changeFollowPage">
       <template #bodyCell="{ column, record: item }">
         <div v-if="column.key === 'author'" class="follow-author">
           <button type="button" class="follow-avatar" @click="goDouyinUp(item)" :aria-label="`打开${item.uperName}的抖音主页`" title="打开抖音主页">
@@ -45,11 +45,14 @@
           </button>
           <div class="follow-author-info">
             <div class="follow-author-title">
-              <button type="button" class="follow-author-name" @click="goToRecordPage(item)" :title="`查看${item.uperName}的全部记录`">{{ item.uperName }}</button>
+              <button type="button" class="follow-author-name" @click="goToRecordPage(item)" :title="`${item.uperName}${item.signature ? '：' + item.signature : ''}（点击查看全部记录）`">{{ item.uperName }}</button>
               <span v-if="item.isNoFollowed" class="follow-manual-badge">非关注</span>
             </div>
             <span class="follow-account-number">{{ item.douyinNo || '未设置抖音号' }}</span>
           </div>
+        </div>
+        <div v-else-if="column.key === 'remark'" class="follow-remark">
+          <a-tooltip placement="top" :title="item.remarkName || '无备注'"><span>{{ item.remarkName || '—' }}</span></a-tooltip>
         </div>
         <div v-else-if="column.key === 'signature'" class="follow-signature">
           <a-tooltip placement="top" :title="item.signature || '无签名'"><span>{{ item.signature || '无签名' }}</span></a-tooltip>
@@ -80,6 +83,50 @@
       </template>
       <template #emptyText>暂无关注用户</template>
     </a-table>
+
+    <!-- 手机端卡片列表 -->
+    <div class="follow-mobile-list">
+      <div v-if="loading" class="follow-m-loading"><a-spin size="small" /> <span>加载中…</span></div>
+      <template v-else>
+      <article v-for="item in currentTabData" :key="item.id" class="follow-m-card" :class="{ 'is-manual': item.isNoFollowed }">
+        <div class="follow-m-head">
+          <button type="button" class="follow-m-avatar" @click="goDouyinUp(item)">
+            <a-avatar :size="44" :src="item.uperAvatar || undefined">{{ item.uperName?.charAt(0) }}</a-avatar>
+          </button>
+          <div class="follow-m-info">
+            <div class="follow-m-title">
+              <button type="button" class="follow-m-name" @click="goToRecordPage(item)">{{ item.uperName || '未知博主' }}</button>
+              <span v-if="item.isNoFollowed" class="follow-manual-badge">非关注</span>
+            </div>
+            <span class="follow-m-id">{{ item.douyinNo || '未设置抖音号' }}</span>
+            <span v-if="item.remarkName" class="follow-m-id">备注：{{ item.remarkName }}</span>
+          </div>
+          <div class="follow-m-state" :class="{ on: item.openSync }"><i></i>{{ item.openSync ? '同步中' : '未同步' }}</div>
+        </div>
+        <p v-if="item.signature" class="follow-m-sign">{{ item.signature }}</p>
+        <div class="follow-m-folder">
+          <template v-if="item.isEditing">
+            <a-input v-model:value="item.savePath" placeholder="请输入文件夹名称" size="small" maxlength="30" :disabled="item.isSaving" @keypress.enter="handleSavePath(item)" />
+            <a-button type="link" size="small" :disabled="item.isSaving" @click="handleSavePath(item)"><SaveOutlined /></a-button>
+          </template>
+          <template v-else>
+            <span class="follow-m-folder-text">{{ item.savePath || '默认用博主名字' }}</span>
+            <a-button type="text" size="small" :disabled="item.isSaving" @click="handleEditPath(item)"><EditOutlined /></a-button>
+          </template>
+        </div>
+        <div class="follow-m-actions">
+          <label class="follow-m-switch"><span>开启</span><a-switch v-model:checked="item.openSync" size="small" :disabled="item.isSaving" @change="(checked) => handleSwitchChange(item, checked)" /></label>
+          <label v-if="item.openSync" class="follow-m-switch"><span>全量</span><a-switch v-model:checked="item.fullSync" size="small" :disabled="item.isSaving" @change="(checked) => handleSyncChange(item, checked)" /></label>
+          <label v-if="item.openSync" class="follow-m-switch"><span>原画</span><a-switch v-model:checked="item.downloadOriginalQuality" size="small" :disabled="item.isSaving" @change="(checked) => handleOriginalQualityChange(item, checked)" /></label>
+          <a-button type="text" danger size="small" class="follow-m-delete" :disabled="item.isSaving" @click="handleDeleteItem(item)"><DeleteOutlined /></a-button>
+        </div>
+      </article>
+      </template>
+      <div v-if="!loading && currentTabData.length === 0" class="follow-m-state">暂无关注用户</div>
+      <div v-if="followTotal > quaryData.pageSize" class="follow-m-pager">
+        <a-pagination :current="quaryData.pageIndex" :page-size="quaryData.pageSize" :total="followTotal" size="small" :show-size-changer="false" :show-total="(t: number) => `共 ${t} 条`" @change="onMobilePageChange" />
+      </div>
+    </div>
 
     <a-modal v-model:visible="addModalVisible" title="新增非关注博主" :width="600" :confirm-loading="addFormLoading" @ok="handleAddSubmit" @cancel="handleAddCancel">
       <a-form :model="addForm" :rules="addFormRules" ref="addFormRef" layout="horizontal" class="add-form" :label-col="{ span: 6 }" :wrapper-col="{ span: 17 }">
@@ -144,6 +191,7 @@ interface FollowItem {
   uperName: string;
   enterprise: string;
   signature: string;
+  remarkName?: string;
   uperAvatar: string;
   fullSync: boolean;
   downloadOriginalQuality: boolean;
@@ -302,13 +350,13 @@ const GetCookies = (): Promise<void> => {
 };
 
 const followColumns = [
-  { title: '博主', key: 'author', width: 260 },
-  { title: '签名', key: 'signature', ellipsis: true },
-  { title: '保存文件夹', key: 'folder', width: 240 },
-  { title: '原画', key: 'quality', width: 70, align: 'center' as const },
-  { title: '全量', key: 'fullSync', width: 70, align: 'center' as const },
-  { title: '同步', key: 'sync', width: 86, align: 'center' as const },
-  { title: '操作', key: 'action', width: 64, align: 'center' as const },
+  { title: '博主', key: 'author' },
+  { title: '备注', key: 'remark', width: 110, ellipsis: true },
+  { title: '保存文件夹', key: 'folder', width: 150 },
+  { title: '原画', key: 'quality', width: 52, align: 'center' as const },
+  { title: '全量', key: 'fullSync', width: 52, align: 'center' as const },
+  { title: '同步', key: 'sync', width: 68, align: 'center' as const },
+  { title: '操作', key: 'action', width: 44, align: 'center' as const },
 ];
 const followPagination = computed(() => ({
   current: quaryData.pageIndex,
@@ -323,6 +371,9 @@ function changeFollowPage(page: { current: number; pageSize: number }) {
   quaryData.pageIndex = page.pageSize === quaryData.pageSize ? page.current : 1;
   quaryData.pageSize = page.pageSize;
   void GetFollows();
+}
+function onMobilePageChange(page: number, pageSize: number) {
+  changeFollowPage({ current: page, pageSize });
 }
 
 async function GetFollows(isReset = false): Promise<void> {
@@ -449,7 +500,7 @@ const uploadSyncStatus = (item: FollowItem) => {
     })
     .then((res) => {
       if (res.code === 0) {
-        message.success(`保存成功，将在下次任务执行时生效`);
+        message.success(res.message || '保存成功，将在下次任务执行时生效');
         item.isEditing = false;
       } else {
         message.error('保存失败' + (res.message || '未知错误'));
@@ -605,7 +656,7 @@ const handleAddSubmit = () => {
 const handleDeleteItem = (item: FollowItem) => {
   Modal.confirm({
     title: '确认删除',
-    content: `确定要删除非关注博主「${item.uperName}」吗？删除后将无法恢复。`,
+    content: `确定要删除「${item.uperName}」吗？删除后该记录将从关注列表移除，已下载的视频文件不受影响。`,
     okText: '确认删除',
     cancelText: '取消',
     okType: 'danger',
@@ -2532,8 +2583,10 @@ html.dark-mode .dept-user-card-container .empty-container {
   padding: 0 6px;
   gap: 4px;
 }
-.follow-record-table :deep(.ant-table-thead > tr > th) { padding: 12px; }
-.follow-record-table :deep(.ant-table-tbody > tr > td) { padding: 5px 12px; }
+.follow-record-table { width: 100%; max-width: 100%; }
+.follow-record-table :deep(.ant-table) { width: 100%; }
+.follow-record-table :deep(.ant-table-thead > tr > th) { padding: 10px 8px; }
+.follow-record-table :deep(.ant-table-tbody > tr > td) { padding: 5px 8px; }
 .follow-record-table .follow-author-info { flex: 1; }
 .follow-record-table .follow-account-number { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .follow-author {
@@ -2589,6 +2642,13 @@ html.dark-mode .dept-user-card-container .empty-container {
   color: #8b5cf6;
   font-size: 10px;
 }
+.follow-remark {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d8e2ff;
+}
+
 .follow-signature {
   overflow: hidden;
   font-size: 12px;
@@ -2677,4 +2737,215 @@ html.dark-mode .dept-user-card-container .search-area .sync-btn.follow-query-btn
 html.dark-mode .dept-user-card-container .search-area .sync-btn.follow-query-btn:not(:disabled):hover {
   background: rgba(124, 58, 237, 0.16) !important;
 }
+
+
+/* ===== 手机端关注列表卡片适配 ===== */
+.follow-filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #667284;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.follow-mobile-list { display: none; }
+
+@media (max-width: 726px) {
+  .dept-user-card-container {
+    width: 100%;
+    max-width: 100%;
+    padding: 0 0 12px;
+    overflow-x: hidden;
+    box-sizing: border-box;
+  }
+  .follow-record-table { display: none !important; }
+  .follow-mobile-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .search-tab-container {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .tab-wrapper {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tab-wrapper::-webkit-scrollbar { display: none; }
+  .search-area {
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .follow-filter-item {
+    font-size: 12px;
+    color: #b8bcc9;
+  }
+  .search-area .search-input-wrapper {
+    flex: 1 1 100%;
+    width: 100% !important;
+    order: -1;
+  }
+  .search-area .search-input {
+    height: 36px !important;
+  }
+  .search-area .sync-btn,
+  .search-area .search-btn {
+    width: 36px;
+    height: 36px !important;
+    padding: 0 !important;
+    margin: 0;
+  }
+  .search-area .sync-btn-text { display: none; }
+  .follow-m-card {
+    padding: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .follow-m-card.is-manual {
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+  .follow-m-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .follow-m-avatar {
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .follow-m-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .follow-m-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .follow-m-name {
+    overflow: hidden;
+    padding: 0;
+    color: #f2f2f6;
+    border: 0;
+    background: transparent;
+    font-size: 16px;
+    font-weight: 600;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .follow-m-id {
+    color: #8c92a3;
+    font-size: 12px;
+  }
+  .follow-m-state {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 7px;
+    color: #9aa0ad;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .follow-m-state i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #7b8190;
+  }
+  .follow-m-state.on { color: #4ade80; background: rgba(74, 222, 128, 0.12); }
+  .follow-m-state.on i { background: #4ade80; }
+  .follow-m-sign {
+    display: -webkit-box;
+    margin: 9px 0 0;
+    overflow: hidden;
+    color: #9ba0af;
+    font-size: 12px;
+    line-height: 1.5;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .follow-m-folder {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 9px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.045);
+  }
+  .follow-m-folder-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: #c3c7d3;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .follow-m-folder :deep(.ant-input) { flex: 1 1 auto; min-width: 0; }
+  .follow-m-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin-top: 10px;
+  }
+  .follow-m-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #b8bcc9;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .follow-m-delete {
+    margin-left: auto;
+    padding: 0 4px;
+  }
+  .follow-m-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 28px 0;
+    color: #9aa0ad;
+    font-size: 13px;
+  }
+  .follow-m-state:not(.follow-m-head .follow-m-state) {
+    justify-content: center;
+    padding: 28px 0;
+  }
+  .follow-m-pager {
+    display: flex;
+    justify-content: center;
+    padding: 8px 0 4px;
+  }
+  .follow-m-pager :deep(.ant-pagination) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+  }
+}
+
 </style>

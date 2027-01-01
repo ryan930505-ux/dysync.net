@@ -34,6 +34,9 @@ namespace dy.net.service
         public Task<int> QueueAutomaticAudioExportsAsync(DouyinCollectCate category, IEnumerable<string> awemeIds)
             => AudioExportQueue.EnqueueAutomaticAsync(sqlSugarClient, category, awemeIds);
 
+        public Task<int> QueueAutomaticAudioExportsForAccountAsync(IEnumerable<string> awemeIds)
+            => AudioExportQueue.EnqueueAutomaticForAccountAsync(sqlSugarClient, awemeIds);
+
         public async Task<bool> DeleteById(string Id)
         {
             return await WithVideoMutationLockAsync(async () =>
@@ -46,9 +49,59 @@ namespace dy.net.service
                 {
                     if (!await _dyCollectVideoRepository.DeleteByIdAsync(Id))
                         throw new InvalidOperationException($"视频删除失败：{Id}");
+                    await RemoveCategoryMembershipsAsync(new[] { Id });
                     await videoStatisticsService.ApplyChangesAsync(new[] { video }, Array.Empty<DouyinVideo>());
                 }, ex => Log.Error(ex, "删除视频及更新统计失败：VideoId={VideoId}", Id));
             });
+        }
+
+        private async Task<(List<string> RecordIds, List<string> Errors)> DeleteAudioExportFilesForVideoAsync(string videoId)
+        {
+            var recordIds = new List<string>();
+            var errors = new List<string>();
+            if (string.IsNullOrWhiteSpace(videoId)) return (recordIds, errors);
+
+            var tasks = await sqlSugarClient.Queryable<AudioExport>()
+                .Where(x => x.VideoId == videoId)
+                .ToListAsync();
+
+            foreach (var task in tasks)
+            {
+                var taskFailed = false;
+                var paths = new[] { task.OutputPath, task.PreviousOutputPath }
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                foreach (var path in paths)
+                {
+                    try
+                    {
+                        if (!File.Exists(path)) continue;
+
+                        var sharedByOtherTask = await sqlSugarClient.Queryable<AudioExport>()
+                            .Where(x => x.Id != task.Id &&
+                                (x.OutputPath == path || x.PreviousOutputPath == path))
+                            .AnyAsync();
+                        if (sharedByOtherTask) continue;
+
+                        var safePath = UserPathGuard.ValidateFile(path, "音频导出文件", mustExist: false);
+                        File.Delete(safePath);
+                        EmptyDirectoryCleaner.PruneEmptyParents(safePath);
+                    }
+                    catch (Exception ex)
+                    {
+                        taskFailed = true;
+                        errors.Add($"音频文件 {path} 删除失败：{ex.Message}");
+                    }
+                }
+
+                if (!taskFailed)
+                    recordIds.Add(task.Id);
+            }
+
+            return (recordIds, errors);
         }
 
         public async Task<bool> BatchInsertOrUpdate(List<DouyinVideo> videos)
@@ -80,6 +133,7 @@ namespace dy.net.service
                 var videosToUpdate = videos
                     .Where(v => existingAwemeIdSet.Contains(v.AwemeId))
                     .ToList();
+                var updateMap = videosToUpdate.GroupBy(v => v.AwemeId).ToDictionary(g => g.Key, g => g.First());
 
             // 4. 事务包裹：确保插入/更新原子性
                 var transaction = await _dyCollectVideoRepository.UseTranAsync(async () =>
@@ -98,9 +152,6 @@ namespace dy.net.service
                // 6. 批量更新已存在记录（核心逻辑）
                     if (videosToUpdate.Any())
                     {
-                   // 建立AwemeId与待更新数据的映射（O(1)匹配效率）
-                        var updateMap = videosToUpdate.ToDictionary(v => v.AwemeId);
-
                    // 遍历已存在实体，赋值需要更新的字段
                         foreach (var existingVideo in existingVideos)
                         {
@@ -126,6 +177,20 @@ namespace dy.net.service
                     // 批量更新数据库
                         updatedCount = await _dyCollectVideoRepository.UpdateRangeAsync(existingVideos);
                     }
+
+                    // 同一作品允许同时属于喜欢/收藏/关注/合集/短剧：记录分类关联，但不复制视频文件。
+                    var membershipRows = new List<DouyinVideoCategory>();
+                    foreach (var inserted in videosToInsert)
+                    {
+                        if (!string.IsNullOrWhiteSpace(inserted.Id))
+                            membershipRows.Add(BuildMembership(inserted, inserted.ViedoType, inserted.CateId, inserted.CateXId));
+                    }
+                    foreach (var existing in existingVideos)
+                    {
+                        var source = updateMap.TryGetValue(existing.AwemeId, out var updated) ? updated : existing;
+                        membershipRows.Add(BuildMembership(existing, source.ViedoType, source.CateId, source.CateXId));
+                    }
+                    await UpsertCategoryMembershipsAsync(membershipRows);
 
                     await videoStatisticsService.ApplyChangesAsync(
                         oldStatisticSnapshots,
@@ -253,9 +318,12 @@ namespace dy.net.service
             dto.Keyword = dto.Keyword?.Trim();
 
             var (videos, totalCount) = await _dyCollectVideoRepository.GetFeedPagedAsync(dto);
+            var videoIds = videos.Select(x => x.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList();
+            var membershipTypes = await GetMembershipTypeNamesAsync(videoIds);
             var list = videos.Select(video =>
             {
                 var type = DouyinFeedTypes.FromVideoType(video.ViedoType);
+                var names = BuildVisibleTypeNames(video.ViedoType, membershipTypes.TryGetValue(video.Id, out var extra) ? extra : null);
                 return new DouyinFeedItemDto
                 {
                     Id = video.Id,
@@ -264,6 +332,7 @@ namespace dy.net.service
                     AuthorId = video.AuthorId,
                     Type = type,
                     TypeName = DouyinFeedTypes.GetName(type),
+                    TypeNames = names,
                     CreateTime = video.CreateTime,
                     SyncTime = video.SyncTime,
                     Resolution = video.Resolution,
@@ -290,19 +359,112 @@ namespace dy.net.service
                 Accounts = cookies
                     .Select(x => new DouyinFeedAccountDto { Id = x.Id, Name = x.UserName })
                     .ToList(),
-                Total = counts.Values.Sum(),
+                Total = await _dyCollectVideoRepository.GetFeedTotalCountAsync(cookieId, authorId),
                 Favorite = Count(DouyinFeedTypes.Favorite),
                 Collect = Count(DouyinFeedTypes.Collect),
                 Follow = Count(DouyinFeedTypes.Follow),
+                FollowAuthors = string.IsNullOrWhiteSpace(authorId)
+                    ? await _dyCollectVideoRepository.GetFollowAuthorCountAsync(cookieId)
+                    : 0,
                 Mix = Count(DouyinFeedTypes.Mix),
                 Series = Count(DouyinFeedTypes.Series),
-                Authors = await _dyCollectVideoRepository.GetFeedAuthorCountAsync(cookieId)
+                Authors = string.IsNullOrWhiteSpace(authorId) ? await _dyCollectVideoRepository.GetFeedAuthorCountAsync(cookieId) : 1
             };
         }
 
-        public async Task<List<DouyinCollectionCardDto>> GetCollectionCardsAsync(string cookieId)
+        public async Task<List<DouyinCollectionCardDto>> GetCollectionCardsAsync(string cookieId, string type = null)
         {
-            return await _dyCollectVideoRepository.GetCollectionCardsAsync(cookieId);
+            var requested = (type ?? string.Empty).Trim().ToLowerInvariant();
+            var targetTypes = requested == DouyinFeedTypes.Mix
+                ? new[] { VideoTypeEnum.dy_mix }
+                : requested == DouyinFeedTypes.Series
+                    ? new[] { VideoTypeEnum.dy_series }
+                    : new[] { VideoTypeEnum.dy_collects, VideoTypeEnum.dy_custom_collect };
+            var isMixLike = requested == DouyinFeedTypes.Mix || requested == DouyinFeedTypes.Series;
+
+            var rows = await sqlSugarClient.Queryable<DouyinVideo>()
+                .Where(x => x.VideoSavePath != null && x.VideoSavePath.EndsWith(".mp4"))
+                .WhereIF(!string.IsNullOrWhiteSpace(cookieId), x => x.CookieId == cookieId)
+                .OrderBy(x => x.SyncTime, OrderByType.Desc)
+                .Select(x => new DouyinVideo { Id = x.Id, CateId = x.CateId, CateXId = x.CateXId, ViedoType = x.ViedoType })
+                .ToListAsync();
+            var rowIds = rows.Select(x => x.Id).Where(id => !string.IsNullOrWhiteSpace(id)).ToList();
+            var memberships = await sqlSugarClient.Queryable<DouyinVideoCategory>()
+                .Where(x => x.VideoId != null && x.VideoId != "")
+                .Select(x => new DouyinVideoCategory { VideoId = x.VideoId, Type = x.Type, CateId = x.CateId, CateXId = x.CateXId })
+                .ToListAsync();
+            var byVideo = memberships.Where(x => rowIds.Contains(x.VideoId))
+                .GroupBy(x => x.VideoId).ToDictionary(g => g.Key, g => g.ToList());
+
+            var categoryTypes = isMixLike
+                ? (requested == DouyinFeedTypes.Mix ? new[] { VideoTypeEnum.dy_mix } : new[] { VideoTypeEnum.dy_series })
+                : new[] { VideoTypeEnum.dy_custom_collect };
+            var categories = await sqlSugarClient.Queryable<DouyinCollectCate>()
+                .Where(x => categoryTypes.Contains(x.CateType))
+                .WhereIF(!string.IsNullOrWhiteSpace(cookieId), x => x.CookieId == cookieId)
+                .ToListAsync();
+
+            var names = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var category in categories)
+            {
+                var key = !string.IsNullOrWhiteSpace(category.XId) ? category.XId : category.Id;
+                if (!string.IsNullOrWhiteSpace(key)) names[key] = category.Name;
+            }
+
+            var groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var category in categories)
+            {
+                var key = !string.IsNullOrWhiteSpace(category.XId) ? category.XId : category.Id;
+                if (!string.IsNullOrWhiteSpace(key) && !groups.ContainsKey(key)) groups[key] = new List<string>();
+            }
+
+            void AddToGroup(string key, string videoId)
+            {
+                if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(videoId)) return;
+                if (!groups.TryGetValue(key, out var ids)) groups[key] = ids = new List<string>();
+                if (!ids.Contains(videoId)) ids.Add(videoId);
+            }
+
+            foreach (var row in rows)
+            {
+                byVideo.TryGetValue(row.Id, out var links);
+                if (isMixLike)
+                {
+                    var target = targetTypes[0];
+                    if (row.ViedoType == target && !string.IsNullOrWhiteSpace(row.CateXId ?? row.CateId))
+                        AddToGroup(!string.IsNullOrWhiteSpace(row.CateXId) ? row.CateXId : row.CateId, row.Id);
+                    foreach (var link in links?.Where(x => x.Type == target) ?? Enumerable.Empty<DouyinVideoCategory>())
+                        AddToGroup(!string.IsNullOrWhiteSpace(link.CateXId) ? link.CateXId : link.CateId, row.Id);
+                    continue;
+                }
+
+                if (row.ViedoType == VideoTypeEnum.dy_collects)
+                    AddToGroup("default", row.Id);
+                else if (row.ViedoType == VideoTypeEnum.dy_custom_collect)
+                    AddToGroup(!string.IsNullOrWhiteSpace(row.CateXId) ? row.CateXId : (!string.IsNullOrWhiteSpace(row.CateId) ? row.CateId : "ungrouped"), row.Id);
+
+                foreach (var link in links ?? new List<DouyinVideoCategory>())
+                {
+                    if (link.Type == VideoTypeEnum.dy_collects)
+                        AddToGroup("default", row.Id);
+                    else if (link.Type == VideoTypeEnum.dy_custom_collect)
+                        AddToGroup(!string.IsNullOrWhiteSpace(link.CateXId) ? link.CateXId : (!string.IsNullOrWhiteSpace(link.CateId) ? link.CateId : "ungrouped"), row.Id);
+                }
+            }
+
+            return groups.Select(group => new DouyinCollectionCardDto
+            {
+                Id = group.Key,
+                Name = group.Key == "default" ? "默认收藏夹" :
+                    group.Key == "ungrouped" ? "未分组收藏" :
+                    names.TryGetValue(group.Key, out var name) ? name :
+                    (requested == DouyinFeedTypes.Mix ? "合集" : requested == DouyinFeedTypes.Series ? "短剧" : "收藏夹"),
+                Count = group.Value.Count,
+                CoverIds = group.Value.Take(6).ToList()
+            })
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Name)
+            .ToList();
         }
 
         /// <summary>
@@ -314,31 +476,9 @@ namespace dy.net.service
             dto.PageIndex = Math.Max(1, dto.PageIndex);
             dto.PageSize = Math.Clamp(dto.PageSize, 1, 60);
 
-            IEnumerable<DouyinFeedAuthorDto> authors = await _dyCollectVideoRepository.GetFeedAuthorsAsync(dto.CookieId);
-
-            var keyword = dto.Keyword?.Trim();
-            if (!string.IsNullOrEmpty(keyword))
-            {
-                authors = authors.Where(x =>
-                    x.Name != null && x.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
-            }
-
-            switch ((dto.Order ?? string.Empty).ToLowerInvariant())
-            {
-                case "latest":
-                    authors = authors.OrderByDescending(x => x.LatestSyncTime).ThenBy(x => x.AuthorId, StringComparer.Ordinal);
-                    break;
-                case "name":
-                    authors = authors.OrderBy(x => x.Name ?? string.Empty, StringComparer.CurrentCulture).ThenBy(x => x.AuthorId, StringComparer.Ordinal);
-                    break;
-                default:
-                    authors = authors.OrderByDescending(x => x.Count).ThenBy(x => x.AuthorId, StringComparer.Ordinal);
-                    break;
-            }
-
-            var all = authors.ToList();
-            var page = all.Skip((dto.PageIndex - 1) * dto.PageSize).Take(dto.PageSize).ToList();
-            return (page, all.Count);
+            return await _dyCollectVideoRepository.GetFeedAuthorsPageAsync(
+                dto.CookieId, dto.Keyword, dto.Order, dto.PageIndex, dto.PageSize,
+                dto.Type, dto.CollectionId);
         }
 
         /// <summary>
@@ -370,7 +510,7 @@ namespace dy.net.service
         /// <returns>是否执行成功（true=流程执行完成，false=无有效数据或执行失败）</returns>
         /// <exception cref="ArgumentNullException">DTO或ID列表为空时抛出</exception>
         /// <exception cref="IOException">文件操作失败时抛出（可根据业务调整处理方式）</exception>
-        public async Task<bool> ReDownloadViedoAsync(ReDownViedoDto dto, bool forever = false)
+        public async Task<bool> ReDownloadViedoAsync(ReDownViedoDto dto, bool forever = false, List<string> errorSink = null)
         {
             // 1. 严格参数校验（避免无效流程）
             if (dto == null)
@@ -392,14 +532,40 @@ namespace dy.net.service
 
             // 3. 构建重新下载记录（提前准备数据，避免事务内耗时操作）
             var reDownList = new List<DouyinReDownload>();
-            var filePathsToDelete = new List<(string path, bool onlyImgOrMp3)>(); // 收集待删除文件路径，统一处理
+            var filePathsToDelete = new List<DouyinVideo>(); // 收集待删除文件所属视频，统一处理
+            var audioExportIdsToDelete = new List<string>();
+            var permanentDeleteErrors = new List<string>();
+            errorSink ??= new List<string>();
 
             foreach (var video in videos)
             {
+                // 永久删除必须先确认磁盘文件和伴生音频删除成功；失败的记录保留，避免“界面已删、文件还在”。
+                if (forever)
+                {
+                    var audioCleanup = await DeleteAudioExportFilesForVideoAsync(video.Id);
+                    if (audioCleanup.Errors.Count > 0)
+                    {
+                        permanentDeleteErrors.AddRange(audioCleanup.Errors.Select(x => $"《{video.VideoTitle}》{x}"));
+                        continue;
+                    }
+
+                    var cleanup = VideoFileCleaner.DeleteVideoFilesWithResult(video);
+                    permanentDeleteErrors.AddRange(cleanup.Errors.Select(x => $"《{video.VideoTitle}》{x}"));
+
+                    if (cleanup.Success)
+                    {
+                        filePathsToDelete.Add(video);
+                        audioExportIdsToDelete.AddRange(audioCleanup.RecordIds);
+                    }
+                    continue;
+                }
+
+                filePathsToDelete.Add(video);
+
                 // 跳过无保存路径的视频（避免无效文件操作）
                 if (string.IsNullOrWhiteSpace(video.VideoSavePath))
                 {
-                    Serilog.Log.Information("视频无保存路径，跳过文件删除：VideoId={0}", video.Id);
+                    Serilog.Log.Information("视频无保存路径，跳过重新下载记录：VideoId={0}", video.Id);
                     continue;
                 }
 
@@ -413,14 +579,19 @@ namespace dy.net.service
                     ViedoId = video.AwemeId,
                     CookieId = video.CookieId
                 });
-
-                filePathsToDelete.Add((video.VideoSavePath, video.OnlyImgOrOnlyMp3));
             }
 
-            // 无有效重新下载记录时直接返回
-            if (!reDownList.Any())
+            // 普通重新下载必须有有效路径；永久删除允许只有数据库记录、没有本地文件。
+            if (!forever && !reDownList.Any())
             {
                 Serilog.Log.Information("无有效重新下载记录需要创建：VideoIds={0}", string.Join(",", videoIds));
+                return false;
+            }
+
+            if (forever && filePathsToDelete.Count == 0)
+            {
+                errorSink.AddRange(permanentDeleteErrors);
+                Serilog.Log.Error("永久删除视频文件全部失败：Ids={0}，Errors={1}", string.Join(",", videoIds), string.Join(" | ", permanentDeleteErrors));
                 return false;
             }
 
@@ -430,20 +601,27 @@ namespace dy.net.service
                 var transactionResult = await WithVideoMutationLockAsync(() =>
                     _dyCollectVideoRepository.UseTranAsync(async () =>
                     {
-                        // 4.1 批量插入重新下载记录（SqlSugar批量插入效率更高）
-                        _dyCollectVideoRepository.InsertReDowns(reDownList);
-                        // 4.2 批量删除原视频记录并同步扣减统计
-                        var actualDeleteIds = videos.Select(v => v.Id).ToList();
+                        // 4.1 普通重新下载才入队；永久删除不得留下下载任务。
+                        if (!forever && reDownList.Count > 0)
+                            _dyCollectVideoRepository.InsertReDowns(reDownList);
+                        // 4.2 批量删除原视频记录并同步扣减统计；永久删除只删磁盘清理成功的记录。
+                        var videosToDelete = filePathsToDelete;
+                        var actualDeleteIds = videosToDelete.Select(v => v.Id).ToList();
                         var deletedCount = await _dyCollectVideoRepository.DeleteByIdsAsync(actualDeleteIds);
-                        if (deletedCount != videos.Count)
-                            throw new InvalidOperationException($"视频批量删除数量不一致：期望 {videos.Count}，实际 {deletedCount}");
-                        await videoStatisticsService.ApplyChangesAsync(videos, Array.Empty<DouyinVideo>());
+                        if (deletedCount != videosToDelete.Count)
+                            throw new InvalidOperationException($"视频批量删除数量不一致：期望 {videosToDelete.Count}，实际 {deletedCount}");
+                        await RemoveCategoryMembershipsAsync(actualDeleteIds);
+                        await videoStatisticsService.ApplyChangesAsync(videosToDelete, Array.Empty<DouyinVideo>());
+
+                        if (forever && audioExportIdsToDelete.Count > 0)
+                            await sqlSugarClient.Deleteable<AudioExport>().In(audioExportIdsToDelete).ExecuteCommandAsync();
+
                         if (!forever)
                         {
                             // Re-download must invalidate category boundaries, otherwise historical
                             // items are invisible to custom folders and get picked up by default collection.
-                            var categoryIds = videos.Select(x => x.CateId).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
-                            var accountIds = videos.Where(x => x.ViedoType is VideoTypeEnum.dy_collects or VideoTypeEnum.dy_custom_collect)
+                            var categoryIds = videosToDelete.Select(x => x.CateId).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                            var accountIds = videosToDelete.Where(x => x.ViedoType is VideoTypeEnum.dy_collects or VideoTypeEnum.dy_custom_collect)
                                 .Select(x => x.CookieId).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
                             if (accountIds.Count > 0)
                             {
@@ -462,60 +640,38 @@ namespace dy.net.service
 
                 if (!transactionResult)
                 {
-                    Serilog.Log.Error(
-                        "数据库事务失败，取消删除磁盘文件"
-                    );
-
+                    var message = "数据库事务失败，已保留视频记录";
+                    errorSink.Add(message);
+                    Serilog.Log.Error(message);
                     return false;
                 }
-                // 5. 文件删除（非事务操作，失败不回滚数据库，可根据业务调整）
-                // 采用异步文件操作，避免同步IO阻塞线程（需.NET 5+支持）
-                foreach (var video in filePathsToDelete)
+
+                if (forever && filePathsToDelete.Count > 0)
                 {
-                    try
-                    {
-                        // 数据库中的路径可能来自升级前的旧配置，删除前必须重新校验。
-                        var safePath = UserPathGuard.ValidateFile(video.path, "视频保存路径", mustExist: false);
+                    var archivedCount = await AddDeleteVideo(filePathsToDelete);
+                    Serilog.Log.Information("批量永久删除视频完成：博主={Author}，数据库记录={Count}，删除档案={Archived}",
+                        filePathsToDelete.FirstOrDefault()?.Author, filePathsToDelete.Count, archivedCount);
+                }
 
-                        if (File.Exists(safePath))
+                // 5. 普通重新下载在删库后清理旧文件；永久删除已在事务前完成磁盘清理，避免“先删库后删文件”的假删除。
+                if (!forever)
+                {
+                    // 删除视频的同时清理动态片段、图文/音频、封面和 NFO，并向上清理空目录，避免留下多层空文件夹。
+                    foreach (var video in filePathsToDelete)
+                    {
+                        try
                         {
-                            File.Delete(safePath);
-                            Serilog.Log.Information("视频文件删除成功：Path={0}", safePath);
-
-                            if (!video.onlyImgOrMp3)//如果是纯图片或纯音频文件，则不删除所在文件夹
-                            {
-                                //检查这个路径所在文件夹是否还有其他视频文件，如果没有则删除这个文件夹
-                                var dir = Path.GetDirectoryName(safePath);
-
-                                if (!string.IsNullOrWhiteSpace(dir) &&
-                                   Directory.Exists(dir) &&
-                                   !Directory
-                                       .EnumerateFileSystemEntries(dir)
-                                       .Any())
-                                {
-                                    Directory.Delete(
-                                        dir,
-                                        recursive: false
-                                    );
-                                }
-                            }
+                            var deleted = VideoFileCleaner.DeleteVideoFiles(video);
+                            Serilog.Log.Information("视频及关联文件删除完成：VideoId={VideoId}，删除文件数={Count}", video.Id, deleted);
                         }
-                        else
+                        catch (UserPathException ex)
                         {
-                            Serilog.Log.Error("视频文件不存在，跳过删除：Path={0}", video);
+                            Serilog.Log.Warning("跳过不在授权目录内的视频文件删除：{Reason}", ex.Message);
                         }
-                    }
-                    catch (UserPathException ex)
-                    {
-                        Serilog.Log.Warning("跳过不在授权目录内的视频文件删除：{Reason}", ex.Message);
-                    }
-                    catch (IOException ex)
-                    {
-                        Serilog.Log.Error(ex, "视频文件删除失败：Path={0}", video);
-                    }
-                    catch (UnauthorizedAccessException ex)
-                    {
-                        Serilog.Log.Error(ex, "没有权限删除视频文件：Path={0}", video);
+                        catch (Exception ex)
+                        {
+                            Serilog.Log.Error(ex, "视频文件删除失败：VideoId={VideoId}，Path={Path}", video.Id, video.VideoSavePath);
+                        }
                     }
                 }
 
@@ -554,10 +710,19 @@ namespace dy.net.service
                 //}
                 if (!forever)
                     Serilog.Log.Information("重新下载视频流程执行完成：成功创建{0}条重新下载记录，删除{1}个文件,等待重新下载...", reDownList.Count, filePathsToDelete.Count);
+
+                if (forever && permanentDeleteErrors.Count > 0)
+                {
+                    errorSink.AddRange(permanentDeleteErrors);
+                    Serilog.Log.Error("部分视频文件删除失败，已保留对应记录：{Errors}", string.Join(" | ", permanentDeleteErrors));
+                    return false;
+                }
+
                 return true;
             }
             catch (Exception ex)
             {
+                errorSink.Add(ex.Message);
                 Serilog.Log.Error(ex, "重新下载视频执行失败：Ids={0}", string.Join(",", videoIds));
                 return false;
             }
@@ -691,6 +856,7 @@ namespace dy.net.service
                         var deletedCount = await _dyCollectVideoRepository.DeleteByIdsAsync(douyinVideoIds);
                         if (deletedCount != videosToDelete.Count)
                             throw new InvalidOperationException($"无效视频删除数量不一致：期望 {videosToDelete.Count}，实际 {deletedCount}");
+                        await RemoveCategoryMembershipsAsync(douyinVideoIds);
                         await videoStatisticsService.ApplyChangesAsync(videosToDelete, Array.Empty<DouyinVideo>());
                     }, ex => Log.Error(ex, "删除无效视频及更新统计失败，数量={Count}", videosToDelete.Count)));
             }
@@ -724,121 +890,133 @@ namespace dy.net.service
         }
 
         /// <summary>
-        /// 彻底删除视频
+        /// 彻底删除视频：同步删除视频、伴生文件和音频导出，文件删除失败的记录保留并返回错误。
         /// </summary>
         /// <param name="Ids"></param>
+        /// <param name="errors">可选错误收集器，供控制器把具体失败原因返回前端。</param>
         /// <returns></returns>
-        public async Task<bool> RealDeleteVideos(List<string> Ids)
+        public async Task<bool> RealDeleteVideos(List<string> Ids, List<string> errors = null)
         {
             if (Ids == null || !Ids.Any())
                 return false;
-            var videos = await _dyCollectVideoRepository.GetListAsync(x => Ids.Contains(x.Id));
 
-            if (videos != null && videos.Count > 0)
+            var videos = await _dyCollectVideoRepository.GetListAsync(x => Ids.Contains(x.Id));
+            if (videos == null || videos.Count == 0)
             {
-                if (videos.Count <= 30)
-                {
-                    var result = await ReDownloadViedoAsync(new ReDownViedoDto { Ids = videos.Select(x => x.Id)?.ToList() }, true);
-                    if (result)
-                    {
-                        //加入删除逻辑
-                        var deletes = await AddDeleteVideo(videos);
-                        Serilog.Log.Information($"批量永久删除博主{videos.FirstOrDefault()?.Author}，共{deletes}条记录");
-                        return true;
-                    }
-                    else
-                    {
-                        Serilog.Log.Error($"批量删除{videos.FirstOrDefault()?.Author}视频失败");
-                        return false;
-                    }
-                }
-                else
-                {
-                    Task.Run(async () =>
-                    {
-                        var result = await ReDownloadViedoAsync(new ReDownViedoDto { Ids = videos.Select(x => x.Id)?.ToList() }, true);
-                        if (result)
-                        {
-                            //加入删除逻辑
-                            var deletes = await AddDeleteVideo(videos);
-                            Serilog.Log.Information($"批量永久删除博主{videos.FirstOrDefault()?.Author}，{deletes}条记录");
-                        }
-                        else
-                        {
-                            Serilog.Log.Error($"批量删除{videos.FirstOrDefault()?.Author}视频失败");
-                        }
-                    });
-                    return true;
-                }
-            }
-            else
-            {
-                Serilog.Log.Error($"没有查询到可删除的视频");
+                Serilog.Log.Error("没有查询到可删除的视频");
                 return false;
             }
 
+            errors ??= new List<string>();
+            var allSucceeded = true;
+
+            // 分批同步处理，避免大博主一次事务过大；不再后台“假成功”，前端必须等待真实删除结果。
+            foreach (var chunk in videos.Chunk(30))
+            {
+                var chunkErrors = new List<string>();
+                var succeeded = await ReDownloadViedoAsync(
+                    new ReDownViedoDto { Ids = chunk.Select(x => x.Id).ToList() },
+                    forever: true,
+                    chunkErrors);
+
+                errors.AddRange(chunkErrors);
+                if (!succeeded)
+                {
+                    allSucceeded = false;
+                    Serilog.Log.Error("批量永久删除视频失败，博主：{Author}，错误：{Errors}",
+                        chunk.FirstOrDefault()?.Author, string.Join(" | ", chunkErrors));
+                }
+            }
+
+            return allSucceeded;
         }
 
-        /// <summary>
-        /// 
-        /// </summary>
-        /// <returns></returns>
-        public async Task<bool> HandOldFolderVideos()
+        private static DouyinVideoCategory BuildMembership(DouyinVideo video, VideoTypeEnum type, string cateId, string cateXId)
         {
-            var list = await _dyCollectVideoRepository.GetListAsync(x => x.ViedoType == VideoTypeEnum.dy_favorite || x.ViedoType == VideoTypeEnum.dy_collects);
-            var moves = new Dictionary<string, string>(WorkFileInventory.PathComparer);
-            try
+            var videoId = video?.Id ?? string.Empty;
+            var cateKey = !string.IsNullOrWhiteSpace(cateId) ? cateId : (cateXId ?? string.Empty);
+            return new DouyinVideoCategory
             {
-                foreach (var video in list)
-                {
-                    if (string.IsNullOrWhiteSpace(video.VideoSavePath) || string.IsNullOrWhiteSpace(video.Tag1) || string.IsNullOrWhiteSpace(video.Author)) continue;
-                    var oldPath = UserPathGuard.ValidateFile(video.VideoSavePath, "Video path", false);
-                    var source = Path.GetDirectoryName(oldPath);
-                    if (moves.ContainsKey(source)) continue;
-                    var category = Directory.GetParent(source);
-                    if (category == null || category.Name != video.Tag1 || !Directory.Exists(source)) continue;
-                    var author = DouyinFileNameHelper.SanitizeLinuxFileName(video.Author, "", true);
-                    if (string.IsNullOrWhiteSpace(author)) continue;
-                    var target = UserPathGuard.ValidateDirectory(Path.Combine(category.Parent.FullName, author, Path.GetFileName(source)), "Target directory", false);
-                    if (WorkFileInventory.PathComparer.Equals(source, target) || Directory.Exists(target)) continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(target));
-                    Directory.Move(source, target);
-                    moves.Add(source, target);
-                }
-                // A moved directory may be referenced by several records: update every one of them.
-                foreach (var video in list)
-                {
-                    string Map(string path)
-                    {
-                        if (string.IsNullOrWhiteSpace(path)) return path;
-                        var full = Path.GetFullPath(path);
-                        foreach (var move in moves)
-                            if (UserPathGuard.IsUnder(full, move.Key))
-                                return Path.Combine(move.Value, Path.GetRelativePath(move.Key, full));
-                        return path;
-                    }
-                    var changed = Map(video.VideoSavePath) != video.VideoSavePath;
-                    video.VideoSavePath = Map(video.VideoSavePath);
-                    video.VideoCoverSavePath = Map(video.VideoCoverSavePath);
-                    if (!string.IsNullOrWhiteSpace(video.SavedFiles))
-                        video.SavedFiles = Newtonsoft.Json.JsonConvert.SerializeObject(Newtonsoft.Json.JsonConvert.DeserializeObject<List<string>>(video.SavedFiles).Select(Map));
-                    if (!string.IsNullOrWhiteSpace(video.DynamicVideos))
-                    {
-                        var clips = Newtonsoft.Json.JsonConvert.DeserializeObject<List<DouyinMergeVideoDto>>(video.DynamicVideos);
-                        foreach (var clip in clips) clip.Path = Map(clip.Path);
-                        video.DynamicVideos = Newtonsoft.Json.JsonConvert.SerializeObject(clips);
-                    }
-                    if (changed) WorkFileInventory.Refresh(video);
-                }
-                if (!list.Any() || await BatchInsertOrUpdate(list)) return true;
-            }
-            catch (Exception ex) { Log.Error(ex, "Old-folder migration failed"); }
-            foreach (var move in moves.Reverse())
+                Id = $"{videoId}:{(int)type}:{cateKey}",
+                VideoId = videoId,
+                AwemeId = video?.AwemeId,
+                CookieId = video?.CookieId,
+                Type = type,
+                CateId = string.IsNullOrWhiteSpace(cateId) ? null : cateId,
+                CateXId = string.IsNullOrWhiteSpace(cateXId) ? null : cateXId,
+                UpdatedAt = DateTime.Now
+            };
+        }
+
+        private async Task UpsertCategoryMembershipsAsync(IEnumerable<DouyinVideoCategory> rows)
+        {
+            var list = (rows ?? Enumerable.Empty<DouyinVideoCategory>())
+                .Where(x => !string.IsNullOrWhiteSpace(x.VideoId))
+                .GroupBy(x => x.Id).Select(g => g.First()).ToList();
+            if (list.Count == 0) return;
+            var ids = list.Select(x => x.Id).ToList();
+            var existing = await sqlSugarClient.Queryable<DouyinVideoCategory>()
+                .Where(x => ids.Contains(x.Id)).ToListAsync();
+            var existingIds = existing.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+            var toInsert = list.Where(x => !existingIds.Contains(x.Id)).ToList();
+            if (toInsert.Count > 0)
+                await sqlSugarClient.Insertable(toInsert).ExecuteCommandAsync();
+        }
+
+        /// <summary>给已存在的本地视频补记一个分类关联，不重新下载也不复制文件。</summary>
+        public async Task AddCategoryMembershipAsync(DouyinVideo video, VideoTypeEnum type, string cateId = null, string cateXId = null)
+        {
+            if (video == null || string.IsNullOrWhiteSpace(video.Id)) return;
+            var row = BuildMembership(video, type, cateId, cateXId);
+            await WithVideoMutationLockAsync(async () =>
             {
-                try { if (!Directory.Exists(move.Key) && Directory.Exists(move.Value)) Directory.Move(move.Value, move.Key); }
-                catch (Exception ex) { Log.Error(ex, "Failed to restore directory {Source}", move.Key); }
+                var existing = await sqlSugarClient.Queryable<DouyinVideoCategory>().InSingleAsync(row.Id);
+                if (existing == null)
+                    await sqlSugarClient.Insertable(row).ExecuteCommandAsync();
+                else if (existing.CateId != row.CateId || existing.CateXId != row.CateXId)
+                {
+                    existing.CateId = row.CateId;
+                    existing.CateXId = row.CateXId;
+                    existing.UpdatedAt = DateTime.Now;
+                    await sqlSugarClient.Updateable(existing).ExecuteCommandAsync();
+                }
+                return true;
+            });
+        }
+
+        private async Task RemoveCategoryMembershipsAsync(IEnumerable<string> videoIds)
+        {
+            var ids = (videoIds ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+            if (ids.Count == 0) return;
+            await sqlSugarClient.Deleteable<DouyinVideoCategory>().Where(x => ids.Contains(x.VideoId)).ExecuteCommandAsync();
+        }
+
+        public async Task<Dictionary<string, List<VideoTypeEnum>>> GetMembershipTypesAsync(IEnumerable<string> videoIds)
+        {
+            var ids = (videoIds ?? Enumerable.Empty<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+            if (ids.Count == 0) return new Dictionary<string, List<VideoTypeEnum>>();
+            var rows = await sqlSugarClient.Queryable<DouyinVideoCategory>()
+                .Where(x => ids.Contains(x.VideoId))
+                .Select(x => new DouyinVideoCategory { VideoId = x.VideoId, Type = x.Type })
+                .ToListAsync();
+            return rows.GroupBy(x => x.VideoId).ToDictionary(g => g.Key, g => g.Select(x => x.Type).Distinct().ToList());
+        }
+
+        private async Task<Dictionary<string, List<VideoTypeEnum>>> GetMembershipTypeNamesAsync(List<string> videoIds)
+            => await GetMembershipTypesAsync(videoIds);
+
+        public static List<string> BuildVisibleTypeNames(VideoTypeEnum primaryType, IEnumerable<VideoTypeEnum> extraTypes)
+        {
+            var names = new List<string>();
+            void Add(VideoTypeEnum type)
+            {
+                var name = DouyinFeedTypes.GetName(DouyinFeedTypes.FromVideoType(type));
+                if (!string.IsNullOrWhiteSpace(name) && !names.Contains(name)) names.Add(name);
             }
-            return false;
+            Add(primaryType);
+            if (extraTypes != null)
+                foreach (var type in extraTypes) Add(type);
+            return names;
         }
 
         private static DouyinVideo CloneStatisticFields(DouyinVideo video)

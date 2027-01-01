@@ -34,6 +34,73 @@ public class DouyinVideoServiceTests : SqliteTestBase
         finally { File.Delete(source); }
     }
 
+    [Fact]
+    public async Task PermanentDelete_DoesNotCreateRedownloadQueue()
+    {
+        var source = Path.GetTempFileName();
+        try
+        {
+            var service = CreateService();
+            var video = MakeVideo(911);
+            video.VideoSavePath = source;
+            Assert.True(await service.BatchInsertOrUpdate(new() { video }));
+
+            Assert.True(await service.ReDownloadViedoAsync(new() { Ids = new() { video.Id } }, forever: true));
+
+            Assert.Null(await Db.Queryable<DouyinVideo>().InSingleAsync(video.Id));
+            Assert.Empty(await Db.Queryable<DouyinReDownload>().ToListAsync());
+        }
+        finally { File.Delete(source); }
+    }
+
+    [Fact]
+    public async Task RealDeleteVideos_RemovesVideoSidecarsAndAudioExports()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dy-delete-files-" + Guid.NewGuid().ToString("N"));
+        var authorDirectory = Path.Combine(root, "收藏", "作者甲");
+        Directory.CreateDirectory(authorDirectory);
+        var videoPath = Path.Combine(authorDirectory, "v912.mp4");
+        var nfoPath = Path.ChangeExtension(videoPath, ".nfo");
+        var coverPath = Path.Combine(authorDirectory, "v912.jpg");
+        var audioPath = Path.Combine(authorDirectory, "v912.m4a");
+        await File.WriteAllTextAsync(videoPath, "video");
+        await File.WriteAllTextAsync(nfoPath, "nfo");
+        await File.WriteAllTextAsync(coverPath, "cover");
+        await File.WriteAllTextAsync(audioPath, "audio");
+
+        try
+        {
+            var service = CreateService();
+            var video = MakeVideo(912);
+            video.VideoSavePath = videoPath;
+            video.VideoCoverSavePath = coverPath;
+            video.SavedFiles = System.Text.Json.JsonSerializer.Serialize(new[] { nfoPath, audioPath });
+            await service.BatchInsertOrUpdate(new List<DouyinVideo> { video });
+            await Db.Insertable(new AudioExport
+            {
+                Id = "audio-912",
+                VideoId = video.Id,
+                Format = "m4a",
+                Status = "completed",
+                OutputPath = audioPath,
+                CreatedAt = DateTime.Now
+            }).ExecuteCommandAsync();
+
+            var errors = new List<string>();
+            var deleted = await service.RealDeleteVideos(new List<string> { video.Id }, errors);
+
+            Assert.True(deleted, string.Join(" | ", errors));
+            Assert.False(File.Exists(videoPath));
+            Assert.False(File.Exists(nfoPath));
+            Assert.False(File.Exists(coverPath));
+            Assert.False(File.Exists(audioPath));
+            Assert.False(Directory.Exists(authorDirectory));
+            Assert.Null(await Db.Queryable<DouyinVideo>().InSingleAsync(video.Id));
+            Assert.Empty(await Db.Queryable<AudioExport>().ToListAsync());
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     public DouyinVideoServiceTests()
     {
         // 生产环境在启动阶段（Program.cs InitializeDatabaseAsync）初始化统计行；

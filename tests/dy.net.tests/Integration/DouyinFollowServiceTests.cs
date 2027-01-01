@@ -68,4 +68,27 @@ public class DouyinFollowServiceTests : SqliteTestBase
         var handFollows = await svc.GetHandFollows();
         Assert.Single(handFollows);
     }
+
+    [Fact]
+    public async Task DeleteUnfollowedAsync_RemovesMissingButKeepsManualAndOtherAccounts()
+    {
+        await Db.Insertable(new List<DouyinFollowed>
+        {
+            new() { Id = "1", SecUid = "keep", mySelfId = "ME-1", UperName = "保留", LastSyncTime = DateTime.UtcNow },
+            new() { Id = "2", SecUid = "gone", mySelfId = "ME-1", UperName = "已取关", LastSyncTime = DateTime.UtcNow },
+            new() { Id = "3", SecUid = "manual", mySelfId = "ME-1", UperName = "手动添加", IsNoFollowed = true, LastSyncTime = DateTime.UtcNow },
+            new() { Id = "4", SecUid = "other", mySelfId = "ME-2", UperName = "其他账号", LastSyncTime = DateTime.UtcNow },
+        }).ExecuteCommandAsync();
+
+        var svc = CreateService();
+        var removed = await svc.DeleteUnfollowedAsync("ME-1", new[] { "keep" });
+
+        Assert.Equal(1, removed);
+        var remain = await Db.Queryable<DouyinFollowed>().ToListAsync();
+        Assert.Equal(3, remain.Count);
+        Assert.Contains(remain, x => x.Id == "1");
+        Assert.Contains(remain, x => x.Id == "3" && x.IsNoFollowed);
+        Assert.Contains(remain, x => x.Id == "4");
+        Assert.DoesNotContain(remain, x => x.Id == "2");
+    }
 }

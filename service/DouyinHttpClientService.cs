@@ -4,6 +4,7 @@ using dy.net.utils;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Primitives;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Serilog;
 using System.Net;
 using System.Net.Http.Headers;
@@ -13,6 +14,16 @@ using System.Text;
 
 namespace dy.net.service
 {
+    public sealed class DouyinRelationPage
+    {
+        public List<FollowingsItem> Users { get; set; } = new();
+        public bool HasMore { get; set; }
+        public string NextOffset { get; set; } = "0";
+        public int Total { get; set; }
+        public int StatusCode { get; set; }
+        public string Error { get; set; }
+    }
+
     public class DouyinHttpClientService : IDisposable
     {
         private readonly IHttpClientFactory _clientFactory;
@@ -745,6 +756,129 @@ namespace dy.net.service
                 throw new InvalidOperationException("获取关注列表失败", ex);
             }
         }
+
+        #endregion
+
+        #region 主页与关注/粉丝关系（按博主监控、查找互关好友）
+
+        /// <summary>
+        /// 读取指定 sec_user_id 的公开主页信息（抖音号、昵称、头像及可能携带的直播房间信息）。
+        /// </summary>
+        public async Task<JObject> GetUserProfileAsync(string secUserId, string cookie, CancellationToken cancellationToken = default)
+        {
+            secUserId = DouyinWebSigner.NormalizeSecUserId(secUserId);
+            if (string.IsNullOrWhiteSpace(secUserId)) throw new ArgumentException("缺少博主标识 sec_user_id");
+            var parameters = DouyinRequestParamManager.CreateProfileParams(secUserId);
+            var result = await SendSignedApiRequestAsync(
+                HttpMethod.Get,
+                "/aweme/v1/web/user/profile/other/",
+                parameters,
+                "https://www.douyin.com/",
+                cookie ?? string.Empty);
+            if (result.IsBlocked)
+            {
+                Log.Warning("GetUserProfile blocked by douyin gateway, status={StatusCode}", result.StatusCode);
+                return null;
+            }
+            if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.Body))
+            {
+                Log.Warning("GetUserProfile failed, status={StatusCode}", result.StatusCode);
+                return null;
+            }
+            try { return JObject.Parse(result.Body); }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "GetUserProfile response is not valid json");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 分页读取当前账号的关注列表（followers=false）或粉丝列表（followers=true）。
+        /// </summary>
+        public async Task<DouyinRelationPage> GetRelationPageAsync(bool followers, string offset, string count, string secUserId, string cookie)
+        {
+            var page = new DouyinRelationPage { NextOffset = offset ?? "0" };
+            secUserId = DouyinWebSigner.NormalizeSecUserId(secUserId);
+            if (string.IsNullOrWhiteSpace(secUserId)) { page.Error = "缺少当前账号 sec_user_id，请重新扫码登录"; return page; }
+            var parameters = DouyinRequestParamManager.CreateMyFollowParams(secUserId, offset ?? "0", count ?? "20");
+            var path = followers ? "/aweme/v1/web/user/follower/list/" : "/aweme/v1/web/user/following/list/";
+            var result = await SendSignedApiRequestAsync(HttpMethod.Get, path, parameters, DouyinWebSigner.FollowingReferer, cookie ?? string.Empty);
+            if (result.IsBlocked)
+            {
+                page.Error = "抖音接口触发风控，请稍后再试";
+                return page;
+            }
+            if (!result.IsSuccess || string.IsNullOrWhiteSpace(result.Body))
+            {
+                page.Error = $"读取列表失败（HTTP {(int)result.StatusCode}）";
+                return page;
+            }
+            try
+            {
+                var root = JObject.Parse(result.Body);
+                page.StatusCode = root.Value<int?>("status_code") ?? 0;
+                if (page.StatusCode != 0)
+                {
+                    page.Error = root.Value<string>("status_msg") ?? $"抖音返回异常状态 {page.StatusCode}";
+                    return page;
+                }
+                var arr = root[followers ? "followers" : "followings"] as JArray
+                          ?? root["users"] as JArray
+                          ?? root["data"] as JArray;
+                if (arr != null)
+                {
+                    foreach (var token in arr.OfType<JObject>())
+                    {
+                        var item = ParseRelationUser(token);
+                        if (item != null) page.Users.Add(item);
+                    }
+                }
+                page.HasMore = (root.Value<int?>("has_more") ?? 0) == 1;
+                page.Total = root.Value<int?>("total") ?? 0;
+                var next = root["offset"]?.ToString();
+                if (string.IsNullOrWhiteSpace(next)) next = root["cursor"]?.ToString();
+                if (string.IsNullOrWhiteSpace(next) && page.Users.Count > 0)
+                {
+                    next = (long.TryParse(offset, out var o) ? o : 0) + page.Users.Count + "";
+                }
+                if (!string.IsNullOrWhiteSpace(next)) page.NextOffset = next;
+            }
+            catch (Exception ex)
+            {
+                page.Error = "解析列表接口返回失败：" + ex.Message;
+            }
+            return page;
+        }
+
+        private static FollowingsItem ParseRelationUser(JObject token)
+        {
+            if (token == null) return null;
+            var secUid = token.Value<string>("sec_uid");
+            if (string.IsNullOrWhiteSpace(secUid)) return null;
+            var avatar = token["avatar_larger"] ?? token["avatar_thumb"] ?? token["avatar_medium"];
+            var urls = avatar?["url_list"] as JArray;
+            return new FollowingsItem
+            {
+                SecUid = secUid,
+                UperId = token["uid"]?.ToString() ?? token["user_id"]?.ToString() ?? token["user_id_str"]?.ToString(),
+                NickName = token.Value<string>("nickname") ?? string.Empty,
+                RemarkName = token.Value<string>("remark_name") ?? token.Value<string>("remark") ?? token.Value<string>("remarkName") ?? string.Empty,
+                UniqueId = token.Value<string>("unique_id") ?? token.Value<string>("short_id") ?? string.Empty,
+                Signature = token.Value<string>("signature") ?? string.Empty,
+                FollowStatus = ParseInt(token["follow_status"]),
+                FollowerStatus = ParseInt(token["follower_status"]),
+                Avatar = urls != null ? new AvatarLarger { UrlList = urls.Select(x => x.ToString()).ToList() } : null
+            };
+        }
+
+        private static int ParseInt(JToken token)
+        {
+            if (token == null) return 0;
+            if (int.TryParse(token.ToString(), out var v)) return v;
+            return 0;
+        }
+
         #endregion
 
         #region Cookie检查

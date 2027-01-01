@@ -214,8 +214,15 @@ namespace dy.net.job
         /// <returns>创建的视频保存文件夹路径</returns>
         protected virtual string CreateSaveFolder(DouyinCookie cookie, Aweme item, AppConfig config, DouyinFollowed followed, DouyinCollectCate cate)
         {
+            var storageBasePath = GetStorageBasePath(cookie, config);
+            if (config?.FlatVideoStorage == true)
+            {
+                Directory.CreateDirectory(storageBasePath);
+                return storageBasePath;
+            }
+
             var subFolder = DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId, true);
-            var folder = Path.Combine(GetStorageBasePath(cookie, config), subFolder);
+            var folder = Path.Combine(storageBasePath, subFolder);
             if (!Directory.Exists(folder))
             {
                 Directory.CreateDirectory(folder);
@@ -224,7 +231,7 @@ namespace dy.net.job
             {
                 //说明文件夹存在，检查里面有没有文件，如果已经有视频文件了，说明视频标题相同，那么应该重新创建文件夹,+id
 
-                folder = Path.Combine(GetStorageBasePath(cookie, config), subFolder + "_" + item.AwemeId);
+                folder = Path.Combine(storageBasePath, subFolder + "_" + item.AwemeId);
             }
             return folder;
 
@@ -250,14 +257,7 @@ namespace dy.net.job
             var activeIndex = GetActiveStorageRootIndex(config);
             if (activeIndex <= 0)
             {
-                return VideoType switch
-                {
-                    VideoTypeEnum.dy_favorite => cookie.FavSavePath,
-                    VideoTypeEnum.dy_follows => cookie.UpSavePath,
-                    VideoTypeEnum.dy_mix => string.IsNullOrWhiteSpace(cookie.MixPath) ? cookie.SavePath : cookie.MixPath,
-                    VideoTypeEnum.dy_series => string.IsNullOrWhiteSpace(cookie.SeriesPath) ? cookie.SavePath : cookie.SeriesPath,
-                    _ => cookie.SavePath
-                };
+                return GetCategoryBasePath(cookie);
             }
 
             var roots = ParseStorageExpansionRoots(config.StorageExpansionRoots);
@@ -277,14 +277,25 @@ namespace dy.net.job
             return Path.Combine(roots[rootIndex], typeFolder, cookie.Id);
         }
 
-        private string GetPrimaryStorageBasePath(DouyinCookie cookie) => VideoType switch
+        private string GetPrimaryStorageBasePath(DouyinCookie cookie) => GetCategoryBasePath(cookie);
+
+        /// <summary>按分类自动追加子目录后缀（收藏/喜欢/关注/合集/短剧），兼容旧配置未带后缀的路径。</summary>
+        private string GetCategoryBasePath(DouyinCookie cookie)
         {
-            VideoTypeEnum.dy_favorite => cookie.FavSavePath,
-            VideoTypeEnum.dy_follows => cookie.UpSavePath,
-            VideoTypeEnum.dy_mix => string.IsNullOrWhiteSpace(cookie.MixPath) ? cookie.SavePath : cookie.MixPath,
-            VideoTypeEnum.dy_series => string.IsNullOrWhiteSpace(cookie.SeriesPath) ? cookie.SavePath : cookie.SeriesPath,
-            _ => cookie.SavePath
-        };
+            var collect = DouyinPathLayout.EnsureSuffix(cookie.SavePath, DouyinPathLayout.CollectSuffix);
+            return VideoType switch
+            {
+                VideoTypeEnum.dy_favorite => DouyinPathLayout.EnsureSuffix(cookie.FavSavePath, DouyinPathLayout.FavoriteSuffix),
+                VideoTypeEnum.dy_follows => DouyinPathLayout.EnsureSuffix(cookie.UpSavePath, DouyinPathLayout.FollowSuffix),
+                VideoTypeEnum.dy_mix => string.IsNullOrWhiteSpace(cookie.MixPath)
+                    ? DouyinPathLayout.SiblingCategoryPath(collect, DouyinPathLayout.MixSuffix)
+                    : DouyinPathLayout.EnsureSuffix(cookie.MixPath, DouyinPathLayout.MixSuffix),
+                VideoTypeEnum.dy_series => string.IsNullOrWhiteSpace(cookie.SeriesPath)
+                    ? DouyinPathLayout.SiblingCategoryPath(collect, DouyinPathLayout.SeriesSuffix)
+                    : DouyinPathLayout.EnsureSuffix(cookie.SeriesPath, DouyinPathLayout.SeriesSuffix),
+                _ => collect
+            };
+        }
 
         private static List<string> ParseStorageExpansionRoots(string json)
         {
@@ -567,8 +578,8 @@ namespace dy.net.job
                                 {
                                     var followed = follows[index];
                                     var authorElapsed = System.Diagnostics.Stopwatch.StartNew();
-                                    Log.Information("[{UserName}][关注][{AuthorName}]开始处理博主 {Index}/{Total}，全量同步 {FullSync}",
-                                        cookie.UserName, followed.UperName, index + 1, follows.Count, followed.FullSync);
+                                    Log.Information("[{UserName}][关注][{AuthorName}]开始处理博主 {Index}/{Total}，全量同步 True（关注列表全部下载，忽略黑名单）",
+                                        cookie.UserName, followed.UperName, index + 1, follows.Count);
                                     int syncCount = 0; // 本次同步成功的视频数量
                                     string cursor = "0";
                                     bool hasMore = true;
@@ -718,8 +729,10 @@ namespace dy.net.job
                 var boundaryIndex = string.IsNullOrWhiteSpace(boundary)
                     ? -1
                     : data.AwemeList.FindIndex(x => x.AwemeId == boundary);
+                // 边界作品本身也要检查：旧版本把它当作“已处理”跳过，导致列表最后一条永远下载不到；
+                // 已存在且文件完整的作品会被去重快速跳过，只补真正缺失的那一条。
                 var pageItems = boundaryIndex >= 0
-                    ? data.AwemeList.Take(boundaryIndex).ToList()
+                    ? data.AwemeList.Take(boundaryIndex + 1).ToList()
                     : data.AwemeList;
 
                 if (pageItems.Count > 0)
@@ -777,7 +790,7 @@ namespace dy.net.job
                 await SaveFavoriteCollectProgress(cookie, cursor, boundary, backfillCompleted, isFavorite);
             }
 
-            if (config.OnlySyncNew || backfillCompleted || syncCount >= Math.Max(1, config.BatchCount) || string.IsNullOrWhiteSpace(cursor))
+            if (backfillCompleted || syncCount >= Math.Max(1, config.BatchCount) || string.IsNullOrWhiteSpace(cursor))
                 return syncCount;
 
             // 历史补齐从上次完整处理的页之后继续。游标只在整页保存成功后推进。
@@ -984,12 +997,14 @@ namespace dy.net.job
 
             if (VideoType == VideoTypeEnum.dy_follows)
             {
-                return followed?.FullSync == true;
+                // 关注列表全量下载：一直翻页直到该博主全部作品拉完
+                return true;
             }
 
             if (VideoType == VideoTypeEnum.dy_collects || VideoType == VideoTypeEnum.dy_favorite)
             {
-                return !config.OnlySyncNew;
+                // 喜欢/收藏全量补齐，避免清单最后几条历史内容一直不下载
+                return true;
             }
 
             return true;
@@ -1012,6 +1027,8 @@ namespace dy.net.job
         /// <returns>是否需要终止循环</returns>
         private bool IsSyncLimitReached(DouyinCookie cookie, AppConfig config, int syncCount, DouyinCollectCate cate, DouyinFollowed followed)
         {
+            // 关注列表全量下载：不按批次上限/博主 FullSync 标记截断，持续翻页到全部作品处理完
+            if (VideoType == VideoTypeEnum.dy_follows) return false;
             if (cate != null && cate.CateType != VideoTypeEnum.dy_custom_collect)
             {
                 if (syncCount >= 30)
@@ -1031,9 +1048,7 @@ namespace dy.net.job
 
             }
             if (VideoType == VideoTypeEnum.dy_collects || VideoType == VideoTypeEnum.dy_favorite)
-                return config.OnlySyncNew;
-
-            return VideoType == VideoTypeEnum.dy_follows && !followed.FullSync;
+                return false;
 
             //// 获取当前视频类型对应的状态判断逻辑
             //if (!_syncStatusCheckMap.TryGetValue(VideoType, out var isSyncCompleted))
@@ -1048,7 +1063,7 @@ namespace dy.net.job
             //    Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]本次同步达到上限{config.BatchCount}，停止同步!!!");
             //    return true;
             //}
-
+            return false;
         }
         /// <summary>
         /// 遍历视频列表，分别处理每个视频和图片集
@@ -1096,8 +1111,10 @@ namespace dy.net.job
                 //    continue;
                 //}
 
-                // 黑名单关键词：标题包含任一关键词直接跳过，不下载也不入库
-                var blockedKeyword = BlockKeywordMatcher.FirstMatch(config?.BlockKeywords, item.Desc);
+                // 黑名单关键词：关注列表全量下载，不应用黑名单；其它类型仍按黑名单跳过
+                var blockedKeyword = VideoType == VideoTypeEnum.dy_follows
+                    ? null
+                    : BlockKeywordMatcher.FirstMatch(config?.BlockKeywords, item.Desc);
                 if (blockedKeyword != null)
                 {
                     Log.Information("[{VideoType}]-视频-{AwemeId}-[{Desc}]命中黑名单关键词「{Keyword}」，跳过下载", VideoType.GetDesc(), item.AwemeId, item.Desc, blockedKeyword);
@@ -1124,10 +1141,18 @@ namespace dy.net.job
                     if (exitVideo != null) existingVideos[item.AwemeId] = exitVideo;
                 }
 
+                // 已存在的作品被其他分类再次命中时：保留已有视频文件，只补充分类关联。
+                if (exitVideo != null)
+                {
+                    await RememberVideoCategoryAsync(exitVideo, exitVideo.ViedoType, exitVideo.CateId, exitVideo.CateXId);
+                }
                 // Record-only skips must not touch the filesystem. Promotion is an explicit storage change.
                 if (exitVideo != null && config.SkipFileExistenceCheck
                     && !(cookie.UseCollectFolder && VideoType == VideoTypeEnum.dy_custom_collect && exitVideo.ViedoType == VideoTypeEnum.dy_collects))
+                {
+                    await RememberVideoCategoryAsync(exitVideo, VideoType, cate?.Id, cate?.XId);
                     continue;
+                }
                 var existingFileExists = exitVideo != null
                     && !string.IsNullOrWhiteSpace(exitVideo.VideoSavePath)
                     && File.Exists(exitVideo.VideoSavePath);
@@ -1135,14 +1160,14 @@ namespace dy.net.job
                 bool Goon = AutoDistinct(config, exitVideo, cookie, existingFileExists);
                 if (!Goon)
                 {
+                    await RememberVideoCategoryAsync(exitVideo, VideoType, cate?.Id, cate?.XId);
                     continue;
                 }
 
                 if (!await EnsureStorageCapacityAsync(cookie, config))
                 { pageHadDownloadFailures = true; continue; }
 
-                if (exitVideo != null && !existingFileExists && (exitVideo.OnlyImgOrOnlyMp3 || (exitVideo.VideoUrl == "/" && exitVideo.IsMergeVideo == 1)))
-                    continue;
+                // 旧记录存在但文件已丢失时允许重新下载（之前这里直接 continue，导致文件丢了永远补不回来）
                 if (exitVideo != null) pendingReplacements.TryAdd(item.AwemeId, exitVideo);
                 followedByAuthorId.TryGetValue(item.AuthorUserId.ToString(), out var uper);
                 var itemFollowed = followed;
@@ -1269,8 +1294,8 @@ namespace dy.net.job
                     }
                     else
                     {
-                        // 处理图文视频逻辑
-                        if (config.DownImageVideo || config.DownMp3 || config.DownImage)
+                        // 处理图文视频逻辑：只要作品本身是图文，就至少保存图片，避免默认设置下被永久跳过
+                        if (item.Images != null && item.Images.Count > 0)
                         {
                             var mergevideo = await ProcessImageSetAndMergeToVideo(cookie, item, config, itemFollowed, cate, exitVideo);
                             if (mergevideo != null)
@@ -1302,80 +1327,26 @@ namespace dy.net.job
             return (videos, syncCount);
         }
 
+        private async Task RememberVideoCategoryAsync(DouyinVideo video, VideoTypeEnum type, string cateId, string cateXId)
+        {
+            if (video == null || string.IsNullOrWhiteSpace(video.Id)) return;
+            try { await douyinVideoService.AddCategoryMembershipAsync(video, type, cateId, cateXId); }
+            catch (Exception ex) { Log.Warning(ex, "记录视频分类关联失败：VideoId={VideoId} Type={Type}", video.Id, type); }
+        }
+
         private bool AutoDistinct(AppConfig config, DouyinVideo exitVideo, DouyinCookie cookie, bool existingFileExists)
             => VideoDuplicatePolicy.ShouldDownload(config, exitVideo, cookie, VideoType, existingFileExists);
         private static void DeleteOldVideo(
      DouyinVideo video)
         {
-            if (video == null ||
-                string.IsNullOrWhiteSpace(
-                    video.VideoSavePath))
-            {
-                return;
-            }
-
-            string videoPath;
+            if (video == null) return;
             try
             {
-                videoPath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径", mustExist: false);
+                VideoFileCleaner.DeleteVideoFiles(video);
             }
-            catch (UserPathException ex)
+            catch (Exception ex)
             {
-                Log.Warning("跳过不安全的旧视频文件删除：{Reason}", ex.Message);
-                return;
-            }
-
-            if (File.Exists(videoPath))
-            {
-                File.Delete(videoPath);
-            }
-
-            // 删除当前剧集自己的 NFO
-            string episodeNfo =
-                Path.ChangeExtension(videoPath, ".nfo");
-
-            if (File.Exists(episodeNfo))
-            {
-                File.Delete(episodeNfo);
-            }
-
-            /*
-             * 合集和短剧的 poster.jpg、tvshow.nfo、
-             * .actors 是目录共享文件，不能在删除一集时删除。
-             */
-            if (video.ViedoType != VideoTypeEnum.dy_mix &&
-                video.ViedoType != VideoTypeEnum.dy_series)
-            {
-                if (!string.IsNullOrWhiteSpace(
-                        video.VideoCoverSavePath) &&
-                    File.Exists(video.VideoCoverSavePath))
-                {
-                    try
-                    {
-                        File.Delete(UserPathGuard.ValidateFile(
-                            video.VideoCoverSavePath, "封面路径", mustExist: false));
-                    }
-                    catch (UserPathException ex)
-                    {
-                        Log.Warning("跳过不安全的封面文件删除：{Reason}", ex.Message);
-                    }
-                }
-            }
-
-            string directory =
-                Path.GetDirectoryName(videoPath);
-
-            // 只能删除真正的空目录，绝对不能递归删除
-            if (!string.IsNullOrWhiteSpace(directory) &&
-                Directory.Exists(directory) &&
-                !Directory
-                    .EnumerateFileSystemEntries(directory)
-                    .Any())
-            {
-                Directory.Delete(
-                    directory,
-                    recursive: false
-                );
+                Log.Warning(ex, "删除旧视频及空目录失败：{Path}", video.VideoSavePath);
             }
         }
 
@@ -1511,7 +1482,13 @@ namespace dy.net.job
         private static VideoBitRate GetBestMatchedVideoUrl(Aweme item, AppConfig config)
         {
             if (item?.Video?.BitRate == null || !item.Video.BitRate.Any())
+            {
+                // 少数作品接口没有返回 BitRate，但带有 PlayAddr 直链，兜底使用
+                var fallbackUrls = item?.Video?.PlayAddr?.UrlList?.Where(u => !string.IsNullOrWhiteSpace(u)).ToList();
+                if (fallbackUrls != null && fallbackUrls.Any())
+                    return new VideoBitRate { PlayAddr = item.Video.PlayAddr };
                 return null;
+            }
 
             var preferredH265 = config?.VideoEncoder == 265;
             var targetQuality = config?.VideoQuality ?? 0; // 0=原画, 1080=1080P超清, 720=720P高清
@@ -1752,7 +1729,9 @@ namespace dy.net.job
 
                 // 执行图片合成视频操作
                 var savedFiles = new List<string>();
-                var mergeResult = await douyinMergeVideoService.MergeToVideo(cookie.Cookies, AppContext.BaseDirectory, reqParams, savePath, fileNamefolder, config.DownImageVideo, config.DownImage, config.DownMp3, savedFiles);
+                // 三个图文选项都没开时，默认至少把图片原图保存下来，避免图文作品永远不下载
+                var saveImages = config.DownImage || (!config.DownImageVideo && !config.DownMp3 && !config.DownImage);
+                var mergeResult = await douyinMergeVideoService.MergeToVideo(cookie.Cookies, AppContext.BaseDirectory, reqParams, savePath, fileNamefolder, config.DownImageVideo, saveImages, config.DownMp3, savedFiles);
                 if (!mergeResult)
                 {
                     Log.Error($"[{cookie.UserName}][{VideoType.GetDesc()}]-图文视频-[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]合成失败!!!");
@@ -1879,6 +1858,15 @@ namespace dy.net.job
                     }
                     catch (Exception ex) { Log.Warning(ex, "新视频入库成功，清理旧文件失败 {AwemeId}", saved.AwemeId); }
                 }
+                if (cookie.DownAudio == true)
+                {
+                    try
+                    {
+                        var queued = await douyinVideoService.QueueAutomaticAudioExportsForAccountAsync(videos.Select(x => x.AwemeId));
+                        if (queued > 0) Log.Information("[{UserName}][{Type}]账号已开启音频导出，自动创建 {Count} 个音频导出任务", cookie.UserName, VideoType.GetDesc(), queued);
+                    }
+                    catch (Exception ex) { Log.Warning(ex, "[{UserName}]自动创建音频导出任务失败", cookie.UserName); }
+                }
                 return videos.Count;
             }
             catch (Exception ex)
@@ -1975,7 +1963,9 @@ namespace dy.net.job
         /// </summary>
         /// <param name="item">视频信息</param>
         /// <returns>如果视频数据有效，则为true；否则为false</returns>
-        private static bool IsAwemeValid(Aweme item) => item != null && item.Video != null && item.Video.BitRate != null;
+        private static bool IsAwemeValid(Aweme item) => item != null
+            && ((item.Video != null && (item.Video.BitRate != null || (item.Video.PlayAddr != null && item.Video.PlayAddr.UrlList != null && item.Video.PlayAddr.UrlList.Any())))
+                || (item.Images != null && item.Images.Count > 0));
 
         /// <summary>
         /// 获取视频标签
@@ -2012,18 +2002,8 @@ namespace dy.net.job
                 {
                     try
                     {
-                        var safePath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径", mustExist: false);
-                        if (File.Exists(safePath))
-                        {
-                            File.Delete(safePath);
-                        }
-                        string directory = Path.GetDirectoryName(safePath);
-                        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory) && Directory.GetFileSystemEntries(directory).Length == 0)
-                        {
-                            Directory.Delete(directory);
-                        }
+                        VideoFileCleaner.DeleteVideoFiles(video);
                         Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]-清理失败视频文件成功: {video.VideoSavePath}!!!");
-
                     }
                     catch (Exception ex)
                     {

@@ -278,6 +278,10 @@ namespace dy.net.utils
             startInfo.ArgumentList.Add("--disable-extensions");
             startInfo.ArgumentList.Add("--mute-audio");
             startInfo.ArgumentList.Add("--window-size=1280,900");
+            // 内置 chrome-headless-shell 在部分 NAS/容器环境缺少完整根证书链，
+            // 不忽略证书错误会导致抖音页面空白（扫码登录、续火花均受影响）。
+            startInfo.ArgumentList.Add("--ignore-certificate-errors");
+            startInfo.ArgumentList.Add("--disable-blink-features=AutomationControlled");
             if (OperatingSystem.IsLinux())
             {
                 // 容器内通常以 root 运行且 /dev/shm 很小

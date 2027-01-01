@@ -64,9 +64,11 @@ public class ConfigurationBackupTests : SqliteTestBase
         await Seed();
         await Db.Insertable(new DouyinCollectCate { Id = "existing", CookieId = "account", XId = "folder", Name = "folder", CateType = VideoTypeEnum.dy_custom_collect, SyncHistoryCursor = "history" }).ExecuteCommandAsync();
         await Service.ImportAsync(Json("""
-            {"cookies":[{"Id":"foreign","MyUserId":"owner"}],"categories":[{"CookieId":"foreign","XId":"folder","CateType":5,"Name":"renamed","Sync":true,"AutoExportAudio":true,"SyncHistoryCursor":"overwrite"}]}
+            {"cookies":[{"Id":"foreign","MyUserId":"owner"}],"follows":[{"SecUid":"author","mySelfId":"owner","UperName":"作者"}],"categories":[{"CookieId":"foreign","XId":"folder","CateType":5,"Name":"renamed","Sync":true,"AutoExportAudio":true,"SyncHistoryCursor":"overwrite"}]}
             """));
         Assert.Equal(1, await Db.Queryable<DouyinCookie>().CountAsync());
+        var follow = await Db.Queryable<DouyinFollowed>().SingleAsync();
+        Assert.Equal("owner", follow.mySelfId);
         var category = await Db.Queryable<DouyinCollectCate>().SingleAsync();
         Assert.Equal("account", category.CookieId);
         Assert.Equal("history", category.SyncHistoryCursor);

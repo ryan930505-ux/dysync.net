@@ -92,6 +92,11 @@ namespace dy.net.utils
         private static readonly Dictionary<string, string> DouyinMyFollowTemplate = InitMyFollowParams();
 
         /// <summary>
+        /// 其他用户主页信息参数
+        /// </summary>
+        private static readonly Dictionary<string, string> DouyinProfileTemplate = InitProfileParams();
+
+        /// <summary>
         /// 收藏夹按收藏文件夹名称获取作品列表完整请求参数字典
         /// </summary>
         private static readonly Dictionary<string, string> DouyinFolderCollectTemplate = InitCollectFolderParams();
@@ -166,6 +171,10 @@ namespace dy.net.utils
             string secUserId, string cursor, string count) =>
             Create(DouyinPostTemplate,
                 ("sec_user_id", secUserId), ("max_cursor", cursor), ("count", count));
+
+        /// <summary>创建读取用户主页信息请求参数（按 sec_user_id）。</summary>
+        public static Dictionary<string, string> CreateProfileParams(string secUserId) =>
+            Create(DouyinProfileTemplate, ("sec_user_id", secUserId));
 
         /// <summary>创建关注博主列表请求参数。</summary>
         public static Dictionary<string, string> CreateMyFollowParams(
@@ -464,6 +473,17 @@ namespace dy.net.utils
         /// <summary>
         /// 初始化我关注的博主列表参数
         /// </summary>
+        private static Dictionary<string, string> InitProfileParams()
+        {
+            var parameters = InitBaseParams();
+            parameters["version_code"] = "160100";
+            parameters["version_name"] = "16.1.0";
+            parameters["publish_video_strategy_type"] = "2";
+            parameters["source"] = "channel_pc_web";
+            parameters["sec_user_id"] = "";
+            return parameters;
+        }
+
         private static Dictionary<string, string> InitMyFollowParams()
         {
             var parameters = InitBaseParams();

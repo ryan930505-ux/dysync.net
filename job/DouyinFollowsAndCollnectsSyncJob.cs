@@ -232,6 +232,8 @@ namespace dy.net.job
             }
 
             var followList = new List<FollowingsItem>(FOLLOW_SYNC_BATCH_SIZE);
+            // 记录本次完整拉取到的全部博主 sec_uid，用于对比并清理已取关的博主。
+            var followedSecUids = new HashSet<string>(StringComparer.Ordinal);
             var isFirstSync = config.IsFirstRunning;
             string offset = "0";
             bool hasMore = true;
@@ -286,11 +288,13 @@ namespace dy.net.job
 
                     if (data.Followings?.Any() == true)
                     {
+                        foreach (var item in data.Followings)
+                        {
+                            if (item != null && !string.IsNullOrWhiteSpace(item.SecUid))
+                                followedSecUids.Add(item.SecUid);
+                        }
                         followList.AddRange(data.Followings);
                     }
-
-                    // 非首次运行只取一页；该页也必须在决定停止前写入。
-                    if (!config.IsFirstRunning) hasMore = false;
 
                     if (followList.Count >= FOLLOW_SYNC_BATCH_SIZE || !hasMore)
                     {
@@ -301,6 +305,22 @@ namespace dy.net.job
                     {
                         await DelayBetweenRequestsAsync(cancellationToken);
                     }
+                }
+
+                // 整轮分页全部成功后再对比删除，避免接口中途失败导致误删。
+                // total 为接口给出的关注总数；如拿到的唯一博主数少于 total，说明分页可能不完整，此时不执行清理。
+                var fetchedAll = total <= 0 || followedSecUids.Count >= total;
+                if (fetchedAll && !string.IsNullOrWhiteSpace(cookie.MyUserId))
+                {
+                    var removed = await _followService.DeleteUnfollowedAsync(cookie.MyUserId, followedSecUids);
+                    if (removed > 0)
+                        Log.Information($"[{cookie.UserName}][{LOG_TAG_FOLLOW}]已取关清理：移除 {removed} 位博主");
+                    else
+                        Log.Information($"[{cookie.UserName}][{LOG_TAG_FOLLOW}]已取关清理：没有需要移除的博主");
+                }
+                else if (!fetchedAll)
+                {
+                    Log.Warning($"[{cookie.UserName}][{LOG_TAG_FOLLOW}]分页未取全（接口总数:{total}，已取:{followedSecUids.Count}），本轮不清理已取关博主");
                 }
 
                 await _douyinCommonService.SetConfigNotFirstRunning();

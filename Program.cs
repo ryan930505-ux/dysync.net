@@ -167,7 +167,6 @@ namespace dy.net
 
             // 需要明确生命周期或运行时构造参数的服务先手动注册；
             // 约定扫描会跳过已经注册的具体服务类型。
-            services.AddScoped<DatabaseMigrationService>();
             services.AddSingleton<ApplicationRestartService>();
             services.AddSingleton<ImageUpdateService>();
             services.AddSingleton<ContainerUpdateService>();
@@ -175,9 +174,11 @@ namespace dy.net
             services.AddScoped<AuthorSuggestionService>();
             services.AddSingleton<AudioExportWorker>();
             services.AddHostedService(provider => provider.GetRequiredService<AudioExportWorker>());
-            services.AddSingleton<DatabaseMigrationJobService>();
-            services.AddHostedService(provider =>
-                provider.GetRequiredService<DatabaseMigrationJobService>());
+            // 直播录屏监控与自动续火花后台任务
+            services.AddSingleton<DouyinLiveRecordingWorker>();
+            services.AddHostedService(provider => provider.GetRequiredService<DouyinLiveRecordingWorker>());
+            services.AddSingleton<DouyinSparkWorker>();
+            services.AddHostedService(provider => provider.GetRequiredService<DouyinSparkWorker>());
             // 扫码会话保存在内存里，必须是单例
             services.AddSingleton<DouyinQrLoginService>();
 

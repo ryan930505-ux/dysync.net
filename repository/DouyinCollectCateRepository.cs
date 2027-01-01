@@ -160,9 +160,12 @@ namespace dy.net.repository
                     }
                     else
                     {
-                        // 新增逻辑保持不变
+                        // 新增的收藏夹/合集/短剧随账号开关一起默认开启同步，
+                        // 避免用户勾选了「自定义收藏夹/合集/短剧」却因为分类默认关闭而全部落进默认收藏夹。
                         cate.CreateTime = DateTime.Now;
                         cate.Id = IdGener.GetLong().ToString();
+                        if (cateType == VideoTypeEnum.dy_custom_collect || cateType == VideoTypeEnum.dy_mix || cateType == VideoTypeEnum.dy_series)
+                            cate.Sync = true;
                         await Db.Insertable(cate).ExecuteCommandAsync();
                         addCount++;
                     }

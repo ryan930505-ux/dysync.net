@@ -32,7 +32,7 @@ public class ConfigControllerMp3Tests : IDisposable
     }
 
     private static ConfigController CreateController()
-        => new(null, null, null, null, null, null, null, null, null, null);
+        => new(null, null, null, null, null, null, null, null);
 
     [Theory]
     [InlineData("../ok.mp3")]

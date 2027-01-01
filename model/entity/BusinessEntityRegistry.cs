@@ -10,17 +10,24 @@ namespace dy.net.model.entity
         {
             typeof(AdminUserInfo),
             typeof(AudioExport),
+            typeof(DouyinLiveRoom),
+            typeof(DouyinLiveRecording),
+            typeof(DouyinSparkConfig),
+            typeof(DouyinSparkTarget),
+            typeof(DouyinSparkSuccessLog),
             typeof(AppConfig),
             typeof(DouyinCollectCate),
             typeof(DouyinCookie),
             typeof(DouyinFollowed),
             typeof(DouyinReDownload),
             typeof(DouyinVideo),
+            typeof(DouyinVideoCategory),
             typeof(DouyinVideoStatistic),
             typeof(DouyinVideoCategoryStatistic),
             typeof(DouyinVideoAuthorStatistic),
             typeof(DouyinVideoDelete),
-            typeof(DouyinVideoUp)
+            typeof(DouyinVideoUp),
+            typeof(DouyinReviewState)
         };
     }
 }

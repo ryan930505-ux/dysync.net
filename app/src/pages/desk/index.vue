@@ -6,75 +6,111 @@ import { useApiStore, useAccountStore } from '@/store';
 import { useRouter } from 'vue-router';
 
 import {
-  CloudServerOutlined,
   ExclamationCircleOutlined,
   FolderOpenOutlined,
   KeyOutlined,
   SaveOutlined,
   QrcodeOutlined,
 } from '@ant-design/icons-vue';
-import DatabaseConfigFields from '@/components/setting/DatabaseConfigFields.vue';
 import QrLoginModal from '@/pages/cok/QrLoginModal.vue';
 import type { QrLoginResult } from '@/pages/cok/QrLoginModal.vue';
 
+type PathFieldKey =
+  | 'savePath'
+  | 'favSavePath'
+  | 'upSavePath'
+  | 'mixPath'
+  | 'seriesPath'
+  | 'liveSavePath'
+  | 'audioExportPath';
+
 type ConfigItem = {
   id?: string;
-  userName: string; // 改为非可选，强制初始化
+  userName: string;
   cookies: string;
   savePath: string;
   favSavePath: string;
   secUserId: string;
   status: number;
   upSavePath: string;
-  // imgSavePath: string;
-  useSinglePath: boolean; // 非可选
-  databaseType: string;
-  databaseHost: string;
-  databasePort: number;
-  databaseUserName: string;
-  databasePassword: string;
-  databaseName: string;
+  mixPath: string;
+  seriesPath: string;
+  liveSavePath: string;
+  audioExportPath: string;
+  downCollect: boolean;
+  downFavorite: boolean;
+  downFollowd: boolean;
+  downMix: boolean;
+  downSeries: boolean;
+  downLive: boolean;
+  downAudio: boolean;
+  useSinglePath: boolean;
 };
 
-// 强制初始化所有字段为非undefined值
-const newConfig = (): ConfigItem => {
-  return {
-    id: '0',
-    userName: '', // 强制空字符串
-    cookies: '',
-    savePath: '',
-    favSavePath: '',
-    secUserId: '',
-    status: 0,
-    upSavePath: '',
-    // imgSavePath: '',
-    useSinglePath: true,
-    databaseType: 'Sqlite',
-    databaseHost: '',
-    databasePort: 3306,
-    databaseUserName: '',
-    databasePassword: '',
-    databaseName: '',
-  };
-};
+const PATH_FIELDS: { key: PathFieldKey; label: string; suffix: string; placeholder: string }[] = [
+  { key: 'savePath', label: '收藏', suffix: '收藏', placeholder: '自动追加 /收藏' },
+  { key: 'favSavePath', label: '喜欢', suffix: '喜欢', placeholder: '自动追加 /喜欢' },
+  { key: 'upSavePath', label: '关注', suffix: '关注', placeholder: '自动追加 /关注' },
+  { key: 'mixPath', label: '合集', suffix: '合集', placeholder: '自动追加 /合集' },
+  { key: 'seriesPath', label: '短剧', suffix: '短剧', placeholder: '自动追加 /短剧' },
+  { key: 'liveSavePath', label: '录屏', suffix: '录屏', placeholder: '自动追加 /录屏' },
+  { key: 'audioExportPath', label: '音频导出', suffix: '音频导出', placeholder: '自动追加 /音频导出' },
+];
 
-// 改用 ref 而非 reactive（解决深层响应式问题）
+const KNOWN_SUFFIXES = new Set([
+  '收藏', '喜欢', '关注', '合集', '短剧', '录屏', '音频导出',
+  'collect', 'favorite', 'favourites', 'follow', 'followed', 'mix', 'series', 'live', 'live-recordings',
+]);
+
+function withSuffix(root: string, suffix: string) {
+  const trimmed = root.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const last = trimmed.split(/[\\/]/).pop() || '';
+  if (last === suffix) return trimmed;
+  if (KNOWN_SUFFIXES.has(last.toLowerCase())) {
+    const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    return idx > 0 ? `${trimmed.slice(0, idx)}/${suffix}` : `${suffix}`;
+  }
+  return `${trimmed}/${suffix}`;
+}
+
+// 强制初始化所有字段为非 undefined 值
+const newConfig = (): ConfigItem => ({
+  id: '0',
+  userName: '',
+  cookies: '',
+  savePath: '',
+  favSavePath: '',
+  secUserId: '',
+  status: 0,
+  upSavePath: '',
+  mixPath: '',
+  seriesPath: '',
+  liveSavePath: '',
+  audioExportPath: '',
+  downCollect: true,
+  downFavorite: true,
+  downFollowd: true,
+  downMix: true,
+  downSeries: true,
+  downLive: true,
+  downAudio: true,
+  useSinglePath: true,
+});
+
 const form = ref<ConfigItem>(newConfig());
+const baseRoot = ref('');
 const formModel = ref<FormInstance>();
 const formLoading = ref(false);
 
-// 监听统一路径（改用 ref 的取值方式）
-watch(
-  [() => form.value.savePath, () => form.value.useSinglePath],
-  ([newSavePath, useSinglePath]) => {
-    if (useSinglePath && newSavePath) {
-      form.value.favSavePath = newSavePath;
-      form.value.upSavePath = newSavePath;
-      // form.value.imgSavePath = newSavePath;
-    }
-  },
-  { immediate: true }
-);
+function applyRootToPaths(root: string) {
+  if (!root.trim()) return;
+  PATH_FIELDS.forEach(({ key, suffix }) => {
+    form.value[key] = withSuffix(root, suffix);
+  });
+}
+
+watch(baseRoot, (root) => applyRootToPaths(root));
 
 // 校验规则：明确trigger + 不依赖组件自动触发
 const formRules = reactive({
@@ -99,6 +135,20 @@ const onQrLoginSuccess = (result: QrLoginResult) => {
 
 onMounted(() => {
   const accountStore = useAccountStore(); // 移到内部避免提前引用
+
+  // 首次进入直接填好全部默认分类目录；用户仍可逐项修改。
+  useApiStore()
+    .DefaultInitConfig()
+    .then((res: any) => {
+      if (res.code === 0 && res.data) {
+        baseRoot.value = res.data.root || '';
+        PATH_FIELDS.forEach(({ key }) => {
+          if (res.data[key]) form.value[key] = String(res.data[key]);
+        });
+      }
+    })
+    .catch(() => { /* 后端不可用时保留空白，不阻塞初始化 */ });
+
   // 扫码能力检测：可用才显示扫码按钮；后台准备扫码容器需要时间，未就绪时自动重试
   let qrTries = 0;
   const checkQr = async () => {
@@ -152,15 +202,8 @@ const submitConfig = async () => {
     // 提交时强制解构，确保传递最新值
     const res = await useApiStore().DeskInitAsync({ ...form.value });
     if (res.code === 0) {
-      const databaseChanged = form.value.databaseType !== 'Sqlite';
-      message.success(databaseChanged ? '配置和数据迁移成功，后台服务正在重启...' : '配置保存成功,即将跳转登录页...');
-      setTimeout(() => {
-        if (databaseChanged) {
-          window.location.href = '/login';
-        } else {
-          router.push('/login');
-        }
-      }, databaseChanged ? 4000 : 500);
+      message.success('配置保存成功,即将跳转登录页...');
+      setTimeout(() => router.push('/login'), 500);
     } else {
       message.error(`保存失败：${res.message || '未知错误'}`);
     }
@@ -188,10 +231,6 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
   if (!form.value.savePath.trim()) {
     return { pass: false, msg: '请输入视频存储路径' };
   }
-  if (form.value.databaseType !== 'Sqlite' &&
-      (!form.value.databaseHost.trim() || !form.value.databaseUserName.trim() || !form.value.databasePassword)) {
-    return { pass: false, msg: '请完整填写数据库 Host、端口、账号和密码' };
-  }
   return { pass: true, msg: '' };
 };
 </script>
@@ -207,7 +246,7 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
           <div class="brand-copy">
             <span class="eyebrow">首次运行</span>
             <h1 class="page-title">抖小云初始化配置信息</h1>
-            <p class="page-desc">完成数据库、抖音账号与存储目录配置后即可进入系统。</p>
+            <p class="page-desc">完成抖音账号与存储目录配置后即可进入系统。</p>
           </div>
         </div>
       </div>
@@ -216,29 +255,11 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
     <div class="config-card">
       <a-form ref="formModel" :model="form" :rules="formRules" :label-col="{ span: 4 }" :wrapper-col="{ span: 20 }" layout="horizontal" class="config-form" @submit.prevent="submitConfig">
 
-        <section class="form-section database-section">
-          <div class="section-heading">
-            <span class="section-icon blue"><CloudServerOutlined /></span>
-            <div><h3>数据持久化</h3><p>选择适合当前部署环境的数据库类型</p></div>
-            <a-tag color="blue">第 1 步</a-tag>
-          </div>
-          <div class="section-content">
-            <DatabaseConfigFields
-              v-model:database-type="form.databaseType"
-              v-model:host="form.databaseHost"
-              v-model:port="form.databasePort"
-              v-model:user-name="form.databaseUserName"
-              v-model:password="form.databasePassword"
-              v-model:database-name="form.databaseName"
-            />
-          </div>
-        </section>
-
         <section class="form-section">
           <div class="section-heading">
             <span class="section-icon violet"><KeyOutlined /></span>
             <div><h3>抖音账号</h3><p>用于识别账号并获取需要同步的内容</p></div>
-            <a-tag color="purple">第 2 步</a-tag>
+            <a-tag color="purple">第 1 步</a-tag>
           </div>
           <div class="section-content">
             <!-- Cookie名称 -->
@@ -280,20 +301,30 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
           <div class="section-heading">
             <span class="section-icon cyan"><FolderOpenOutlined /></span>
             <div><h3>存储策略</h3><p>设置视频下载后的持久化目录</p></div>
-            <a-tag color="cyan">第 3 步</a-tag>
+            <a-tag color="cyan">第 2 步</a-tag>
           </div>
           <div class="section-content">
+            <a-form-item label="统一根目录" name="baseRoot">
+              <div class="input-with-tip">
+                <a-input v-model:value="baseRoot" placeholder="例如：/vol1/1000/手机资料备份/抖音下载" />
+                <a-tooltip title="修改根目录后，会同步填充下面全部分类目录；也可以单独修改每个分类。">
+                  <ExclamationCircleOutlined class="warning-icon" />
+                </a-tooltip>
+              </div>
+            </a-form-item>
             <div class="path-grid">
-              <a-form-item label="视频存储路径" name="savePath">
-                <div class="input-with-tip">
-                  <a-input v-model:value="form.savePath" placeholder="例如：/app/collect" @input="() => {}" />
-                  <a-tooltip title="此项必填">
-                    <ExclamationCircleOutlined class="warning-icon" />
-                  </a-tooltip>
-                </div>
+              <a-form-item
+                v-for="field in PATH_FIELDS"
+                :key="field.key"
+                :label="field.label"
+                :name="field.key"
+                :label-col="{ flex: '0 0 88px' }"
+                :wrapper-col="{ flex: '1 1 0' }"
+              >
+                <a-input v-model:value="form[field.key]" :placeholder="field.placeholder" />
               </a-form-item>
             </div>
-            <div class="storage-path-tip">初始化时所有视频共用此路径；进入系统后，可在“抖音授权”页面为喜欢和关注视频单独设置路径。</div>
+            <div class="storage-path-tip">已自动填好收藏、喜欢、关注、合集、短剧、录屏和音频导出目录；保存时会自动补全分类后缀，不存在的目录会自动创建。进入系统后仍可在“抖音授权”页逐项修改。</div>
           </div>
         </section>
 
@@ -597,7 +628,9 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
   min-width: 0;
 }
 .path-grid {
-  display: block;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
 }
 .storage-path-tip {
   margin: -3px 0 10px;
@@ -605,6 +638,14 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
   color: #7f899c;
   font-size: 12px;
   line-height: 1.5;
+}
+@media (max-width: 768px) {
+  .path-grid {
+    grid-template-columns: 1fr;
+  }
+  .storage-path-tip {
+    padding-left: 0;
+  }
 }
 .form-section:hover {
   border-color: #cfdaeb;
@@ -635,7 +676,6 @@ const manualCheckForm = (): { pass: boolean; msg: string } => {
 .section-icon.cyan { color: #0891b2; background: #e8f8fb; }
 .section-content { padding: 10px 16px 0; }
 :deep(.section-content .ant-form-item) { margin-bottom: 10px; }
-:deep(.database-section .database-tip) { margin: 3px 0 8px; line-height: 1.35; }
 .warning-icon { margin-left: 8px; color: #f59e0b; font-size: 16px; }
 :deep(.section-content .ant-form-item-label > label) { color: #4c5870; font-weight: 500; }
 :deep(.section-content .ant-input),

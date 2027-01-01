@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { FormInstance } from 'ant-design-vue';
-import { reactive, ref, computed, onMounted, nextTick } from 'vue';
+import { reactive, ref, computed, onMounted, nextTick, watch } from 'vue';
 import {
   SearchOutlined,
   PlusOutlined,
@@ -9,8 +9,13 @@ import {
   DeleteOutlined,
   QrcodeOutlined,
   ExpandOutlined,
+  CustomerServiceOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons-vue';
+import { useRouter } from 'vue-router';
 import { useApiStore } from '@/store';
+import http from '@/store/http';
+import { applyCookieRecords } from '@/store/featureFlags';
 import { message } from 'ant-design-vue';
 import QrLoginModal from './QrLoginModal.vue';
 import type { QrLoginResult } from './QrLoginModal.vue';
@@ -40,13 +45,19 @@ type DataItem = {
   downSeries?: boolean;
   mixPath?: string;
   seriesPath?: string;
+  liveSavePath?: string;
+  downLive?: boolean;
+  audioExportPath?: string;
+  downAudio?: boolean;
   downCollect?: boolean;
   downFavorite?: boolean;
   downFollowd?: boolean;
 };
 
+const router = useRouter();
 const loading = ref(false);
 const dataSource = ref<DataItem[]>([]);
+const defaultInitPaths = ref<Record<string, string>>({});
 
 const NEW_ACCOUNT = '__new__';
 const activeAccountKey = ref('');
@@ -62,17 +73,36 @@ function rememberDraft() {
 }
 function selectAccount(key: string, remember = true) {
   if (remember) rememberDraft();
+  cancelAutoSaveTimer();
+  autoSaveReady.value = false;
   if (showDrawer.value) closeDrawer();
   const record = dataSource.value.find(item => item.id === key);
+  const draft = drafts.get(key);
   activeAccountKey.value = record?.id || NEW_ACCOUNT;
   reset();
-  copyObject(form, drafts.get(activeAccountKey.value) || record);
+  copyObject(form, draft || record);
+  if (!draft && !record && Object.keys(defaultInitPaths.value).length) {
+    Object.entries(defaultInitPaths.value).forEach(([field, value]) => {
+      if (value && field in form) (form as any)[field] = value;
+    });
+  }
+  // 旧账号还没有录屏开关字段时按开启处理；音频导出默认关闭
+  form.downLive = form.downLive !== false;
+  form.downAudio = form.downAudio === true;
   form._isNew = activeAccountKey.value === NEW_ACCOUNT;
   cookieId.value = record?.id || '';
-  void nextTick(() => accountForms.get(activeAccountKey.value)?.clearValidate());
+  autoSaveState.value = 'saved';
+  autoSaveError.value = '';
+  void nextTick(() => {
+    accountForms.get(activeAccountKey.value)?.clearValidate();
+    autoSaveReady.value = true;
+    if (drafts.has(activeAccountKey.value) && activeAccountKey.value !== NEW_ACCOUNT) scheduleAutoSave();
+  });
 }
 function addNew() { selectAccount(NEW_ACCOUNT); }
 function cancel() {
+  cancelAutoSaveTimer();
+  autoSaveReady.value = false;
   drafts.delete(activeAccountKey.value);
   selectAccount(activeAccountKey.value, false);
 }
@@ -92,6 +122,7 @@ async function GetRecords(preferredId?: string, resetActive = false) {
       pageIndex++;
     }
     dataSource.value = records;
+    applyCookieRecords(records);
     const key = preferredId || activeAccountKey.value;
     const nextKey = records.some(record => record.id === key) || key === NEW_ACCOUNT
       ? key : records[0]?.id || NEW_ACCOUNT;
@@ -121,11 +152,146 @@ const newCookie = (cookie?: DataItem) => {
   cookie.downSeries = false;
   cookie.mixPath = undefined;
   cookie.seriesPath = undefined;
+  cookie.liveSavePath = undefined;
+  cookie.downLive = true;
+  cookie.audioExportPath = undefined;
+  cookie.downAudio = false;
   cookie.downCollect = false;
   cookie.downFavorite = false;
   cookie.downFollowd = false;
   return cookie;
 };
+
+const PATH_SUFFIX_FIELDS: { field: keyof DataItem; suffix: string }[] = [
+  { field: 'savePath', suffix: '收藏' },
+  { field: 'favSavePath', suffix: '喜欢' },
+  { field: 'upSavePath', suffix: '关注' },
+  { field: 'mixPath', suffix: '合集' },
+  { field: 'seriesPath', suffix: '短剧' },
+  { field: 'liveSavePath', suffix: '录屏' },
+  { field: 'audioExportPath', suffix: '音频导出' }
+];
+const KNOWN_PATH_SUFFIXES = ['收藏', '喜欢', '关注', '合集', '短剧', '录屏', '音频导出', 'collect', 'favorite', 'favourites', 'follow', 'followed', 'mix', 'series', 'live', 'live-recordings'];
+function appendPathSuffix(field: keyof DataItem, suffix: string) {
+  const raw = (form as any)[field];
+  if (raw == null || !String(raw).trim()) return;
+  const text = String(raw).trim();
+  const sep = text.includes('\\') && !text.includes('/') ? '\\' : '/';
+  let p = text.replace(/[\\/]+$/, '');
+  if (!p) return;
+  const last = p.split(/[\\/]/).pop() || '';
+  if (last.toLowerCase() === suffix.toLowerCase()) {
+    (form as any)[field] = p;
+    return;
+  }
+  if (KNOWN_PATH_SUFFIXES.includes(last.toLowerCase())) {
+    const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+    if (idx > 0) p = p.slice(0, idx);
+  }
+  (form as any)[field] = p + sep + suffix;
+}
+function normalizePathSuffixes() {
+  for (const item of PATH_SUFFIX_FIELDS) appendPathSuffix(item.field, item.suffix);
+}
+
+const liveSettings = reactive({
+  configuredSavePath: '',
+  quality: 'ORIGIN',
+  format: 'mp4',
+  pollIntervalSeconds: 60,
+});
+const liveSettingsReady = ref(false);
+const liveSettingsState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved');
+const liveSettingsError = ref('');
+let liveSettingsTimer: ReturnType<typeof setTimeout> | undefined;
+let liveSettingsRevision = 0;
+let liveSettingsSaving = false;
+let suppressLiveSettingsWatch = false;
+
+const liveSettingsTip = computed(() => {
+  if (liveSettingsState.value === 'saving') return '正在自动保存…';
+  if (liveSettingsState.value === 'dirty') return '等待自动保存…';
+  if (liveSettingsState.value === 'error') return `自动保存失败：${liveSettingsError.value}`;
+  return '已自动保存并生效';
+});
+
+function cancelLiveSettingsTimer() {
+  if (liveSettingsTimer) {
+    clearTimeout(liveSettingsTimer);
+    liveSettingsTimer = undefined;
+  }
+}
+
+async function loadLiveSettings() {
+  try {
+    const res: any = await http.request('/api/live/settings', 'get', undefined, { silent: true } as any);
+    const data = res.data || {};
+    suppressLiveSettingsWatch = true;
+    Object.assign(liveSettings, {
+      configuredSavePath: data.configuredSavePath || data.savePath || '',
+      quality: data.quality || 'ORIGIN',
+      format: data.format || 'mp4',
+      pollIntervalSeconds: Number(data.pollIntervalSeconds || 60),
+    });
+    await nextTick();
+    suppressLiveSettingsWatch = false;
+    liveSettingsReady.value = true;
+    liveSettingsState.value = 'saved';
+  } catch (error: any) {
+    suppressLiveSettingsWatch = false;
+    liveSettingsState.value = 'error';
+    liveSettingsError.value = error?.message || '加载直播设置失败';
+  }
+}
+
+function scheduleLiveSettingsSave() {
+  if (!liveSettingsReady.value || suppressLiveSettingsWatch) return;
+  cancelLiveSettingsTimer();
+  liveSettingsState.value = 'dirty';
+  liveSettingsError.value = '';
+  liveSettingsTimer = setTimeout(() => {
+    liveSettingsTimer = undefined;
+    void saveLiveSettings();
+  }, 700);
+}
+
+async function saveLiveSettings() {
+  if (liveSettingsSaving) return;
+  const revision = ++liveSettingsRevision;
+  liveSettingsSaving = true;
+  liveSettingsState.value = 'saving';
+  liveSettingsError.value = '';
+  try {
+    const res: any = await http.request('/api/live/settings', 'post_json', {
+      savePath: liveSettings.configuredSavePath,
+      quality: liveSettings.quality,
+      format: liveSettings.format,
+      pollIntervalSeconds: liveSettings.pollIntervalSeconds,
+    });
+    if (revision !== liveSettingsRevision) return;
+    const data = res.data || {};
+    suppressLiveSettingsWatch = true;
+    Object.assign(liveSettings, {
+      configuredSavePath: data.configuredSavePath || data.savePath || '',
+      quality: data.quality || liveSettings.quality,
+      format: data.format || liveSettings.format,
+      pollIntervalSeconds: Number(data.pollIntervalSeconds || liveSettings.pollIntervalSeconds),
+    });
+    await nextTick();
+    suppressLiveSettingsWatch = false;
+    liveSettingsState.value = 'saved';
+  } catch (error: any) {
+    if (revision === liveSettingsRevision) {
+      liveSettingsState.value = 'error';
+      liveSettingsError.value = error?.message || '保存失败，请稍后重试';
+    }
+  } finally {
+    liveSettingsSaving = false;
+    if ((liveSettingsState.value as string) === 'dirty') scheduleLiveSettingsSave();
+  }
+}
+
+watch(liveSettings, scheduleLiveSettingsSave, { deep: true });
 
 const copyObject = (target: any, source?: any) => {
   if (!source) {
@@ -181,11 +347,43 @@ const pendingQrResult = ref<QrLoginResult | null>(null);
 const showCookiePreview = ref(false);
 const resetCookieLoading = ref(false);
 
-// 扫码成功后直接写回所选账号，不再要求二次确认。
+// 扫码成功后：新增模式直接创建账号，更新模式写回所选账号。
+let qrLoginMode: 'new' | 'update' = 'update';
 const onQrLoginSuccess = (result: QrLoginResult) => {
+  if (qrLoginMode === 'new') {
+    void createAccountFromQr(result);
+    return;
+  }
   pendingCookieRecord.value = qrLoginRecord.value;
   pendingQrResult.value = result;
   void confirmFastResetCookie();
+};
+
+const startQrLoginForNew = () => {
+  if (!qrLoginAvailable.value) return;
+  qrLoginMode = 'new';
+  qrLoginRecord.value = null;
+  showQrLogin.value = true;
+};
+
+const createAccountFromQr = async (result: QrLoginResult) => {
+  if (!result.cookie) {
+    message.error('扫码结果缺少 Cookie，请重新扫码');
+    return;
+  }
+  selectAccount(NEW_ACCOUNT);
+  await nextTick();
+  form.cookies = result.cookie;
+  form.secUserId = result.secUserId || '';
+  if (!form.userName?.trim()) form.userName = result.nickname || '抖音账号';
+  await nextTick();
+  cancelAutoSaveTimer();
+  await autoSaveAccount();
+  if (autoSaveState.value === 'saved') {
+    message.success(`已通过扫码新增账号${form.userName ? `【${form.userName}】` : ''}`);
+  } else if (autoSaveState.value === 'error') {
+    message.error(autoSaveError.value || '扫码新增账号保存失败，请重试');
+  }
 };
 
 // 首次进入或 Cookie 过期时自动弹出扫码，无需手动找按钮。
@@ -201,6 +399,7 @@ const maybeAutoQr = (records: DataItem[]) => {
 
 const startQrLoginForRecord = (record: DataItem) => {
   if (!qrLoginAvailable.value) return;
+  qrLoginMode = 'update';
   qrLoginRecord.value = record;
   showQrLogin.value = true;
 };
@@ -243,42 +442,104 @@ const confirmFastResetCookie = async () => {
 };
 
 const formLoading = ref(false);
+const autoSaveReady = ref(false);
+const autoSaveState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved');
+const autoSaveError = ref('');
+let autoSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let autoSaveRevision = 0;
+let autoSaving = false;
 
-async function submit() {
-  if (loading.value || formLoading.value) return;
+const autoSaveTip = computed(() => {
+  if (autoSaveState.value === 'saving') return '正在自动保存…';
+  if (autoSaveState.value === 'dirty') return '等待自动保存…';
+  if (autoSaveState.value === 'error') return `自动保存失败：${autoSaveError.value}`;
+  return '已自动保存并生效';
+});
+
+function cancelAutoSaveTimer() {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = undefined;
+  }
+}
+function scheduleAutoSave() {
+  if (!autoSaveReady.value) return;
+  cancelAutoSaveTimer();
+  if (activeAccountKey.value === NEW_ACCOUNT && (!form.userName?.trim() || !form.cookies?.trim())) {
+    autoSaveState.value = 'dirty';
+    autoSaveError.value = '';
+    return;
+  }
+  autoSaveState.value = 'dirty';
+  autoSaveError.value = '';
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = undefined;
+    void autoSaveAccount();
+  }, 1200);
+}
+watch(form, scheduleAutoSave, { deep: true });
+
+async function autoSaveAccount() {
+  if (autoSaving || loading.value) {
+    if (autoSaving || loading.value) scheduleAutoSave();
+    return;
+  }
   const key = activeAccountKey.value;
-  formLoading.value = true;
+  if (!key) return;
+  if (key === NEW_ACCOUNT && (!form.userName?.trim() || !form.cookies?.trim())) {
+    autoSaveState.value = 'dirty';
+    return;
+  }
+  const current = accountForms.get(key);
+  if (!current || key !== activeAccountKey.value) return;
   try {
-    await nextTick();
-    const current = accountForms.get(key);
-    if (!current || key !== activeAccountKey.value) {
-      message.error('账号表单尚未就绪，请重新选择账号后保存');
-      return;
-    }
     await current.validateFields();
-    if (key !== activeAccountKey.value || current !== accountForms.get(key)) {
-      message.warning('账号表单已切换，请确认配置后重新保存');
-      return;
-    }
-    const payload = JSON.parse(JSON.stringify(form));
+  } catch (error: any) {
+    autoSaveState.value = 'error';
+    autoSaveError.value = error?.errorFields?.[0]?.errors?.[0] || '请完善必填项';
+    return;
+  }
+  if (key !== activeAccountKey.value) return;
+  normalizePathSuffixes();
+  const payload = JSON.parse(JSON.stringify(form));
+  const revision = ++autoSaveRevision;
+  autoSaving = true;
+  formLoading.value = true;
+  autoSaveState.value = 'saving';
+  autoSaveError.value = '';
+  try {
     const response = await useApiStore().UpdateConfig(payload);
     if (response.code !== 0) throw new Error(response.message || '保存失败');
-    drafts.delete(activeAccountKey.value);
-    const savedId = response.data?.id || (!form._isNew ? form.id : undefined);
-    if (form._isNew) activeAccountKey.value = '';
-    await GetRecords(savedId, true);
-    message.success('保存成功，同步任务将在5-10秒后重新启动...');
-  } catch (error: any) {
-    if (error?.errorFields) {
-      const first = error.errorFields[0];
-      message.error(first?.errors?.[0] || '表单校验未通过，请检查输入后重新保存');
-      if (first?.name) accountForms.get(key)?.scrollToField(first.name);
+    if (revision !== autoSaveRevision) return;
+    drafts.delete(key);
+    const savedId = response.data?.id || payload.id;
+    if (payload._isNew && savedId && savedId !== '0') {
+      autoSaveReady.value = false;
+      const record: DataItem = { ...payload, id: savedId, _isNew: false };
+      dataSource.value.push(record);
+      activeAccountKey.value = savedId;
+      cookieId.value = savedId;
+      form.id = savedId;
+      form._isNew = false;
+      await nextTick();
+      autoSaveReady.value = true;
     } else {
-      message.error(error?.message || '保存失败，请检查网络后重试', 8);
+      const record = dataSource.value.find(item => item.id === payload.id);
+      if (record) Object.assign(record, payload);
     }
-  } finally { formLoading.value = false; }
+    applyCookieRecords(dataSource.value);
+    autoSaveState.value = 'saved';
+  } catch (error: any) {
+    if (revision === autoSaveRevision) {
+      autoSaveState.value = 'error';
+      autoSaveError.value = error?.message || '保存失败，请稍后重试';
+    }
+  } finally {
+    autoSaving = false;
+    formLoading.value = false;
+    if ((autoSaveState.value as string) === 'dirty') scheduleAutoSave();
+  }
 }
-
 
 import { Modal } from 'ant-design-vue';
 
@@ -370,8 +631,13 @@ const removeRow = (index: number) => {
     form.upSecUserIdsJson.splice(index, 1);
   }
 };
-onMounted(() => {
-  GetRecords();
+onMounted(async () => {
+  try {
+    const res = await useApiStore().DefaultInitConfig();
+    if (res.code === 0 && res.data) defaultInitPaths.value = res.data;
+  } catch { /* 新账号仍可手动填写路径 */ }
+  await loadLiveSettings();
+  await GetRecords();
 });
 
 const showDrawer = ref(false);
@@ -573,6 +839,16 @@ const getDrawerTypeName = () => {
   }
 };
 
+const setAllDrawerSync = (sync: boolean) => {
+  drawerDataList.value.forEach(item => { item.sync = sync; });
+  if (drawerType.value === 'collect') {
+    rememberCollectPage();
+    message.info(`已${sync ? '开启' : '关闭'}本页 ${drawerDataList.value.length} 个收藏夹的同步，点击右上角「保存」生效`);
+  } else {
+    message.info(`已${sync ? '开启' : '关闭'}已加载的${getDrawerTypeName()}同步，点击右上角「保存」生效`);
+  }
+};
+
 const toggleDrawerItemSync = (item: DrawerItem, index: number) => {
   if (drawerDataList.value[index]) {
     drawerDataList.value[index].sync = !item.sync;
@@ -624,6 +900,8 @@ const saveDrawerData = () => {
       <a-tabs :active-key="activeAccountKey" class="account-tabs" @change="(key) => selectAccount(String(key))" :destroy-inactive-tab-pane="true">
         <template #rightExtra>
           <div class="account-heading-actions">
+            <a-button :disabled="loading || formLoading || resetCookieLoading || showCookieEditor" @click="cancel">重置修改</a-button>
+            <a-button v-if="qrLoginAvailable" :disabled="loading || formLoading || resetCookieLoading || showCookieEditor" @click="startQrLoginForNew"><QrcodeOutlined />扫码新增</a-button>
             <a-button :loading="loading" :disabled="formLoading || resetCookieLoading || showCookieEditor" @click="() => GetRecords()"><SearchOutlined />刷新</a-button>
             <a-button type="primary" :disabled="loading || formLoading || resetCookieLoading || showCookieEditor" @click="addNew"><PlusOutlined />新增账号</a-button>
           </div>
@@ -634,7 +912,8 @@ const saveDrawerData = () => {
               <div class="account-status">
                 <a-tag :color="form._isNew ? 'default' : activeAccount?.statusMsg === '正常' ? 'success' : 'warning'">{{ form._isNew ? '待授权' : activeAccount?.statusMsg || '待校验' }}</a-tag>
                 <span v-if="!form._isNew">{{ StatusDict[activeAccount?.status || 0] }}</span>
-                <span v-else>填写 Cookie 和保存路径后保存</span>
+                <span v-else>填写 Cookie 和保存路径后自动保存</span>
+                <span class="account-auto-save-tip" :class="{ 'save-error': autoSaveState === 'error' }">{{ autoSaveTip }}</span>
               </div>
               <div v-if="activeAccount" class="account-panel-actions">
                 <a-button v-if="qrLoginAvailable" :disabled="loading || formLoading || resetCookieLoading" @click="startQrLoginForRecord(activeAccount)"><QrcodeOutlined />扫码更新</a-button>
@@ -671,7 +950,7 @@ const saveDrawerData = () => {
             <a-switch v-model:checked="form.downCollect" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-show="form.downCollect">
               <a-form-item name="savePath" noStyle>
-                <a-input v-model:value="form.savePath" placeholder='请输入容器路径' class="form-item-div-input" />
+                <a-input v-model:value="form.savePath" placeholder='请输入根目录，自动加 /收藏' class="form-item-div-input" @blur="appendPathSuffix('savePath', '收藏')" />
               </a-form-item>
             </a-form-item-rest>
           </div>
@@ -684,7 +963,7 @@ const saveDrawerData = () => {
           <div class="form-item-div">
             <a-switch v-model:checked="form.useCollectFolder" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-if="form.useCollectFolder">
-              <a-input v-model:value="form.savePath" :readonly="form.useCollectFolder&&form.downCollect" placeholder="" class="form-item-div-input" />
+              <a-input v-model:value="form.savePath" :readonly="form.useCollectFolder&&form.downCollect" placeholder="" class="form-item-div-input" @blur="appendPathSuffix('savePath', '收藏')" />
               <a-button @click="openCollectFolderSetModal" shape="circle" type="dashed" style="margin-left:5px;" v-if="form.useCollectFolder" :disabled="form._isNew || formLoading" title="配置收藏夹（需先保存账号）">
                 <star-outlined />
               </a-button>
@@ -700,7 +979,7 @@ const saveDrawerData = () => {
             <a-switch v-model:checked="form.downFavorite" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-show="form.downFavorite">
               <a-form-item name="favSavePath" noStyle>
-                <a-input v-model:value="form.favSavePath" placeholder='请输入容器路径' class="form-item-div-input" />
+                <a-input v-model:value="form.favSavePath" placeholder='请输入根目录，自动加 /喜欢' class="form-item-div-input" @blur="appendPathSuffix('favSavePath', '喜欢')" />
               </a-form-item>
               <a-button shape="circle" @click="()=>{message.success('别点了，这只是为了好看的😄')}" type="dashed" style="margin-left:5px;">
                 <like-outlined />
@@ -717,7 +996,7 @@ const saveDrawerData = () => {
             <a-switch v-model:checked="form.downFollowd" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-show="form.downFollowd">
               <a-form-item name="upSavePath" noStyle>
-                <a-input v-model:value="form.upSavePath" placeholder='请输入容器路径' class="form-item-div-input" />
+                <a-input v-model:value="form.upSavePath" placeholder='请输入根目录，自动加 /关注' class="form-item-div-input" @blur="appendPathSuffix('upSavePath', '关注')" />
               </a-form-item>
               <a-button shape="circle" @click="()=>{message.success('别点了，这只是为了好看的😄')}" type="dashed" style="margin-left:5px;">
                 <heart-outlined />
@@ -734,7 +1013,7 @@ const saveDrawerData = () => {
             <a-switch v-model:checked="form.downMix" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-if="form.downMix">
               <a-form-item name="mixPath" noStyle>
-                <a-input v-model:value="form.mixPath" class="form-item-div-input" placeholder='默认使用收藏夹路径' />
+                <a-input v-model:value="form.mixPath" class="form-item-div-input" placeholder='留空自动放到 /合集，输入根目录自动加 /合集' @blur="appendPathSuffix('mixPath', '合集')" />
               </a-form-item>
               <a-button @click="openMixDownSetModal" shape="circle" type="dashed" style="margin-left:5px;" :disabled="form._isNew || formLoading" title="配置合集（需先保存账号）">
                 <gift-outlined />
@@ -751,7 +1030,7 @@ const saveDrawerData = () => {
             <a-switch v-model:checked="form.downSeries" :checked-value="true" :un-checked-value="false" size="default" />
             <a-form-item-rest v-if="form.downSeries">
               <a-form-item name="seriesPath" noStyle>
-                <a-input v-model:value="form.seriesPath" placeholder='默认使用收藏夹路径' class="form-item-div-input" />
+                <a-input v-model:value="form.seriesPath" placeholder='留空自动放到 /短剧，输入根目录自动加 /短剧' class="form-item-div-input" @blur="appendPathSuffix('seriesPath', '短剧')" />
               </a-form-item>
               <a-button @click="openSeriesDownSetModal" shape="circle" type="dashed" style="margin-left:5px;" :disabled="form._isNew || formLoading" title="配置短剧（需先保存账号）">
                 <fire-outlined />
@@ -762,6 +1041,71 @@ const saveDrawerData = () => {
         </div>
       </a-form-item>
 
+      <a-form-item label="录屏保存路径" name="downLive">
+        <div class="live-field-stack">
+          <div class="form-item-div live-path-row">
+            <a-switch v-model:checked="form.downLive" :checked-value="true" :un-checked-value="false" size="default" />
+            <a-form-item-rest v-show="form.downLive">
+              <a-form-item name="liveSavePath" noStyle>
+                <a-input v-model:value="form.liveSavePath" placeholder="输入根目录，自动加 /录屏" class="form-item-div-input" @blur="appendPathSuffix('liveSavePath', '录屏')" />
+              </a-form-item>
+              <a-button shape="circle" type="dashed" style="margin-left:5px;" title="打开直播录屏管理" @click="() => router.push('/live')">
+                <video-camera-outlined />
+              </a-button>
+            </a-form-item-rest>
+          </div>
+
+          <div v-show="form.downLive" class="live-inline-settings">
+            <label class="live-inline-field">
+              <span>录制画质</span>
+              <a-select v-model:value="liveSettings.quality" size="small">
+                <a-select-option value="ORIGIN">原画优先</a-select-option>
+                <a-select-option value="FULL_HD1">蓝光</a-select-option>
+                <a-select-option value="HD1">超清</a-select-option>
+                <a-select-option value="SD1">高清</a-select-option>
+                <a-select-option value="SD2">标清</a-select-option>
+              </a-select>
+            </label>
+            <label class="live-inline-field">
+              <span>录制格式</span>
+              <a-select v-model:value="liveSettings.format" size="small">
+                <a-select-option value="mp4">MP4</a-select-option>
+                <a-select-option value="flv">FLV</a-select-option>
+              </a-select>
+            </label>
+            <label class="live-inline-field">
+              <span>检查间隔(秒)</span>
+              <a-input-number v-model:value="liveSettings.pollIntervalSeconds" :min="15" :max="600" :step="15" size="small" style="width: 100%" />
+            </label>
+          </div>
+
+          <div v-show="form.downLive" class="live-inline-meta">
+            <span>账号目录留空时使用全局目录；默认 MP4，修改后自动保存。</span>
+            <span class="live-settings-status" :class="{ 'save-error': liveSettingsState === 'error' }">{{ liveSettingsTip }}</span>
+          </div>
+          <div v-if="!form.downLive" class="live-inline-meta">
+            <span>录屏已关闭；开启后可设置账号目录、画质、格式和检查间隔。</span>
+          </div>
+        </div>
+      </a-form-item>
+
+      <a-form-item label="音频导出" name="downAudio">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <div class="form-item-div">
+            <a-switch v-model:checked="form.downAudio" :checked-value="true" :un-checked-value="false" size="default" />
+            <a-form-item-rest v-show="form.downAudio">
+              <a-form-item name="audioExportPath" noStyle>
+                <a-input v-model:value="form.audioExportPath" placeholder="输入根目录，自动加 /音频导出；留空用默认目录" class="form-item-div-input" @blur="appendPathSuffix('audioExportPath', '音频导出')" />
+              </a-form-item>
+              <a-button shape="circle" type="dashed" style="margin-left:5px;" title="打开音频导出管理" @click="() => router.push('/audio-exports')">
+                <customer-service-outlined />
+              </a-button>
+            </a-form-item-rest>
+          </div>
+          <a-alert :message="form.downAudio ? '开启后，该账号新下载的视频会自动导出为 M4A 音频并保留原视频；导出目录可在此设置。' : '音频导出已关闭；开启后该账号新下载的视频会自动加入音频导出任务。'" :type="form.downAudio ? 'info' : 'warning'" size="small" style="flex: 1; margin-bottom: 0;" />
+        </div>
+      </a-form-item>
+
       <a-form-item label="任务同步状态" name="status">
         <div style="display: flex; align-items: center; gap: 8px;">
           <a-switch v-model:checked="form.status" :checked-value="1" :un-checked-value="0" size="default" />
@@ -769,10 +1113,6 @@ const saveDrawerData = () => {
         </div>
       </a-form-item>
     </a-form>
-            <div class="account-form-actions">
-              <a-button :disabled="loading || formLoading || resetCookieLoading" @click="cancel">重置修改</a-button>
-              <a-button type="primary" :loading="formLoading" :disabled="loading || resetCookieLoading" @click="submit">保存配置</a-button>
-            </div>
           </section>
         </a-tab-pane>
       </a-tabs>
@@ -793,6 +1133,8 @@ const saveDrawerData = () => {
 
   <a-drawer :title="getDrawerTypeName()+'配置'" v-model:visible="showDrawer" placement="right" :width="drawerType === 'collect' ? 'min(100vw, 666px)' : '50vw'" :z-index="10010" :mask-z-index="10009" @close="closeDrawer" class="common-drawer" :class="{ 'collect-list-drawer': drawerType === 'collect' }">
     <template #extra>
+      <a-button size="small" :disabled="drawerPagination.loading || drawerDataList.length === 0" @click="setAllDrawerSync(true)" style="margin-right: 6px;">全部开启同步</a-button>
+      <a-button size="small" :disabled="drawerPagination.loading || drawerDataList.length === 0" @click="setAllDrawerSync(false)" style="margin-right: 8px;">全部关闭同步</a-button>
       <a-button type="primary" :loading="drawerPagination.loading" @click="saveDrawerData" class="drawer-save-btn">
         <template #icon>
           <SaveOutlined />
@@ -806,6 +1148,7 @@ const saveDrawerData = () => {
         <a-pagination :current="drawerPagination.current" :page-size="drawerPagination.pageSize" :total="drawerPagination.total" :disabled="drawerPagination.loading" :page-size-options="['13', '20', '50', '100']" show-size-changer :show-total="(total) => `共 ${total} 条`" @change="changeCollectPage" />
       </div>
     </template>
+    <a-alert v-if="drawerType === 'collect'" type="info" show-icon style="margin-bottom: 8px;" message="收藏夹要开启「同步」并点右上角「保存」才会下载；未开启同步的收藏夹，视频不会进入对应文件夹（只会留在默认收藏夹）。" />
     <a-table v-if="drawerType === 'collect'" class="collect-folder-table" size="small" bordered row-key="id" :columns="collectColumns" :data-source="drawerDataList" :pagination="false" :loading="drawerPagination.loading" table-layout="fixed" :scroll="{ x: 600 }">
       <template #bodyCell="{ column, record }">
         <a-input v-if="column.key === 'folder'" v-model:value="record.saveFolder" class="collect-folder-input" placeholder="默认用名称作文件夹" />
@@ -867,6 +1210,24 @@ const saveDrawerData = () => {
 .collect-folder-table :deep(.collect-folder-input) { width: 100%; height: 34px; padding: 5px 10px; border-radius: 6px; }
 .collect-folder-pagination { display: flex; justify-content: flex-end; padding: 4px 0; }
 .account-tabs-page { padding: 4px 0 16px; }
+.live-field-stack { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.account-config-form .live-path-row { width: 100%; margin: 0; }
+.live-inline-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.live-inline-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: #667085; }
+.live-inline-field :deep(.ant-select),
+.live-inline-field :deep(.ant-input-number) { width: 100%; }
+.live-inline-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: #98a2b3; font-size: 12px; line-height: 1.45; }
+.live-settings-status { flex: 0 0 auto; font-size: 12px; color: #16a34a; }
+.live-settings-status.save-error { color: #ff4d4f; }
+:global(html.dark-mode) .live-inline-field { color: #aeb4c6; }
+:global(html.dark-mode) .live-inline-meta { color: #8b91a7; }
+@media (max-width: 600px) {
+  .live-inline-settings { gap: 6px; }
+  .live-inline-field { font-size: 11px; }
+  .live-inline-meta { align-items: flex-start; flex-direction: column; gap: 2px; }
+}
+.account-auto-save-tip { font-size: 12px; color: #8a8f9c; }
+.account-auto-save-tip.save-error { color: #ff4d4f; }
 .account-panel-heading {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
 }

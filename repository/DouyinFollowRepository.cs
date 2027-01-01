@@ -91,8 +91,11 @@ namespace dy.net.repository
 
         public async Task<List<DouyinFollowed>> GetSyncFollows(string userId)
         {
+            // 只同步关注列表里已开启「同步」的博主（OpenSync=true），排除手动添加的非关注博主（IsNoFollowed）。
+            // 开启后该博主的作品全量翻页下载，不再要求再开 FullSync，也不受黑名单/批次上限截断。
             return await this.Db.Queryable<DouyinFollowed>()
-                .Where(x => x.OpenSync == true).Where(x => x.mySelfId == userId).Where(x => !string.IsNullOrWhiteSpace(x.SecUid))
+                .Where(x => x.mySelfId == userId && x.OpenSync && !x.IsNoFollowed)
+                .Where(x => !string.IsNullOrWhiteSpace(x.SecUid))
                 .ToListAsync();
         }
 
@@ -166,8 +169,9 @@ namespace dy.net.repository
                     bool enterpriseChanged = !string.Equals(existFollow.Enterprise, newFollow.EnterpriseVerifyReason, StringComparison.Ordinal);
                     bool uperAvatarChanged = !string.Equals(existFollow.UperAvatar, newFollow.Avatar?.UrlList?.FirstOrDefault() ?? "", StringComparison.Ordinal);
                     bool dyNoChanged = !string.Equals(existFollow.DouyinNo, newFollow.ShortId ?? "", StringComparison.Ordinal);
+                    bool remarkChanged = !string.Equals(existFollow.RemarkName ?? "", newFollow.RemarkName ?? "", StringComparison.Ordinal);
 
-                    if (nameChanged || uperAvatarChanged || enterpriseChanged|| dyNoChanged)
+                    if (nameChanged || uperAvatarChanged || enterpriseChanged || dyNoChanged || remarkChanged)
                     {
                         var updateFoll = new DouyinFollowed
                         {
@@ -178,13 +182,13 @@ namespace dy.net.repository
                             Signature = "",//newFollow.Signature,
                             Enterprise = newFollow.EnterpriseVerifyReason,
                             UperAvatar = newFollow.Avatar?.UrlList?.FirstOrDefault() ?? "",
+                            RemarkName = newFollow.RemarkName,
                             LastSyncTime = DateTime.UtcNow,// 更新同步时间
                             DouyinNo = newFollow.ShortId
                         };
-                        if (string.IsNullOrWhiteSpace(existFollow.SavePath))
-                        {
-                            updateFoll.SavePath = DouyinFileNameHelper.SanitizeLinuxFileName(newFollow.NickName, existFollow.UperId, true);
-                        }
+                        updateFoll.SavePath = string.IsNullOrWhiteSpace(existFollow.SavePath)
+                            ? DouyinFileNameHelper.SanitizeLinuxFileName(newFollow.NickName, existFollow.UperId, true)
+                            : existFollow.SavePath;
                         toUpdateFollows.Add(updateFoll);
                     }
                 }
@@ -203,6 +207,7 @@ namespace dy.net.repository
                         UperAvatar = follow.Avatar?.UrlList?.FirstOrDefault() ?? "",
                         UperName = follow.NickName,
                         Signature = follow.Signature,
+                        RemarkName = follow.RemarkName,
                         UperId = follow.UperId,
                         SavePath = DouyinFileNameHelper.SanitizeLinuxFileName(follow.NickName, follow.UperId, true),
                         DouyinNo = follow.ShortId
@@ -225,7 +230,7 @@ namespace dy.net.repository
                         async batch =>
                         {
                             int affectedRows = await Db.Updateable(batch)
-                                .UpdateColumns(x => new { x.UperName, x.Signature, x.LastSyncTime, x.Enterprise, x.UperAvatar,x.SavePath,x.DouyinNo })
+                                .UpdateColumns(x => new { x.UperName, x.Signature, x.LastSyncTime, x.Enterprise, x.UperAvatar, x.SavePath, x.DouyinNo, x.RemarkName })
                                 .WhereColumns(x => x.Id) // 按主键匹配
                                 .ExecuteCommandAsync();
 
@@ -252,6 +257,39 @@ namespace dy.net.repository
                 return (0, 0, false);
 
             }
+        }
+
+
+        /// <summary>
+        /// 清理当前账号已取消关注的博主记录（保留手动添加的“非关注”博主）。
+        /// 仅在调用方已完整拉取全部关注列表后调用，避免分页不完整时误删。
+        /// </summary>
+        public async Task<int> DeleteUnfollowedAsync(string mySelfId, ICollection<string> keepSecUids)
+        {
+            if (string.IsNullOrWhiteSpace(mySelfId)) return 0;
+            keepSecUids ??= Array.Empty<string>();
+            var existing = await Db.Queryable<DouyinFollowed>()
+                .Where(x => x.mySelfId == mySelfId && !x.IsNoFollowed)
+                .Select(x => new { x.Id, x.SecUid })
+                .ToListAsync();
+            if (existing == null || existing.Count == 0) return 0;
+
+            var toDeleteIds = existing
+                .Where(x => string.IsNullOrWhiteSpace(x.SecUid) || !keepSecUids.Contains(x.SecUid))
+                .Select(x => x.Id)
+                .Distinct()
+                .ToList();
+            if (toDeleteIds.Count == 0) return 0;
+
+            var deleted = 0;
+            foreach (var batch in toDeleteIds.Chunk(200))
+            {
+                var ids = batch.ToList();
+                deleted += await Db.Deleteable<DouyinFollowed>()
+                    .Where(x => x.mySelfId == mySelfId && !x.IsNoFollowed && ids.Contains(x.Id))
+                    .ExecuteCommandAsync();
+            }
+            return deleted;
         }
 
 

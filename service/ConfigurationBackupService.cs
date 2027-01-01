@@ -99,11 +99,13 @@ public sealed class ConfigurationBackupService
 
         try
         {
-            cookie.SavePath = ValidateOptionalDirectory(cookie.SavePath, "收藏存储路径");
-            cookie.FavSavePath = ValidateOptionalDirectory(cookie.FavSavePath, "喜欢视频存储路径");
-            cookie.UpSavePath = ValidateOptionalDirectory(cookie.UpSavePath, "博主视频存储路径");
-            cookie.MixPath = ValidateOptionalDirectory(cookie.MixPath, "合集存储路径");
-            cookie.SeriesPath = ValidateOptionalDirectory(cookie.SeriesPath, "短剧存储路径");
+            cookie.SavePath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.SavePath, DouyinPathLayout.CollectSuffix), "收藏存储路径");
+            cookie.FavSavePath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.FavSavePath, DouyinPathLayout.FavoriteSuffix), "喜欢视频存储路径");
+            cookie.UpSavePath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.UpSavePath, DouyinPathLayout.FollowSuffix), "博主视频存储路径");
+            cookie.MixPath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.MixPath, DouyinPathLayout.MixSuffix), "合集存储路径");
+            cookie.SeriesPath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.SeriesPath, DouyinPathLayout.SeriesSuffix), "短剧存储路径");
+            cookie.LiveSavePath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.LiveSavePath, DouyinPathLayout.LiveSuffix), "录屏存储路径");
+            cookie.AudioExportPath = ValidateOptionalDirectory(DouyinPathLayout.EnsureSuffix(cookie.AudioExportPath, DouyinPathLayout.AudioSuffix), "音频导出路径");
         }
         catch (UserPathException ex)
         {
@@ -151,6 +153,7 @@ public sealed class ConfigurationBackupService
                 await Save(merged, current != null);
             }
             var accountMap = new Dictionary<string, string>();
+            var ownerMap = new Dictionary<string, string>(StringComparer.Ordinal);
             var accounts = await db.Queryable<DouyinCookie>().ToListAsync();
             foreach (var row in cookies)
             {
@@ -167,15 +170,22 @@ public sealed class ConfigurationBackupService
                 await Save(account, existing != null);
                 if (existing == null) accounts.Add(account);
                 accountMap.Add(id, account.Id);
+                // dy_follow.mySelfId 存的是 DouyinCookie.MyUserId，不是账号主键 Id。
+                var resolvedOwner = !string.IsNullOrWhiteSpace(account.MyUserId) ? account.MyUserId : account.Id;
+                ownerMap[id] = resolvedOwner;
+                if (!string.IsNullOrWhiteSpace(userId)) ownerMap[userId] = resolvedOwner;
             }
             foreach (var row in follows)
             {
                 var secUid = Text(row, "SecUid");
-                var owner = Text(row, "mySelfId");
-                Require(!string.IsNullOrWhiteSpace(secUid) && !string.IsNullOrWhiteSpace(owner), "关注记录缺少博主或账号标识");
+                var ownerRaw = Text(row, "mySelfId");
+                Require(!string.IsNullOrWhiteSpace(secUid) && !string.IsNullOrWhiteSpace(ownerRaw), "关注记录缺少博主或账号标识");
+                // 备份账号可能按 MyUserId 匹配到现有账号；关注关系使用 MyUserId 关联，需映射到合并后的自然键。
+                var owner = ownerMap.TryGetValue(ownerRaw, out var mappedOwner) ? mappedOwner : ownerRaw;
                 var existing = await db.Queryable<DouyinFollowed>().FirstAsync(x => x.SecUid == secUid && x.mySelfId == owner);
                 var followed = existing ?? new DouyinFollowed { Id = Guid.NewGuid().ToString("N") };
-                Merge(followed, row, "Id", "LastSyncTime");
+                Merge(followed, row, "Id", "LastSyncTime", "mySelfId");
+                followed.mySelfId = owner;
                 Require(!string.IsNullOrWhiteSpace(followed.UperName), "关注记录缺少博主名称");
                 Require(string.IsNullOrWhiteSpace(followed.SavePath) || IsSingleFolderName(followed.SavePath),
                     "关注记录的保存文件夹名称无效");

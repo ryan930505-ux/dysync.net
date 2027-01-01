@@ -137,6 +137,10 @@ public static class CategoryIncrementalSync
 
     private static void Validate(DouyinVideoInfoResponse data, string requestCursor)
     {
+        // 抖音对「内容已全部不可见/已删除」的空收藏夹会返回 status_code=0、aweme_list=null、has_more=0。
+        // 这是正常空页而非接口异常：按空列表处理并把该分类收尾，否则会永久卡在「分类接口响应异常」。
+        if (data != null && data.StatusCode == 0 && data.AwemeList == null && data.HasMore != 1)
+            data.AwemeList = new List<Aweme>();
         if (data == null || data.StatusCode != 0 || data.AwemeList == null || (data.AwemeList.Count == 0 && data.HasMore == 1))
             throw new InvalidOperationException($"分类接口响应异常，保留进度等待重试；{ResponseDetails(data, requestCursor)}");
     }

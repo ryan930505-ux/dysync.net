@@ -177,5 +177,23 @@ namespace dy.net.model.entity
         /// </summary>
         [SugarColumn(Length = 500, IsNullable = true)]
         public string SeriesPath { get; set; }
+
+        /// <summary>
+        /// 直播录屏存储路径（保存时自动补 /录屏 后缀）
+        /// </summary>
+        [SugarColumn(Length = 500, IsNullable = true)]
+        public string LiveSavePath { get; set; }
+
+        /// <summary>抖音授权页录屏路径开关；为空时按开启处理，兼容旧账号</summary>
+        [SugarColumn(IsNullable = true)]
+        public bool? DownLive { get; set; }
+
+        /// <summary>音频导出保存路径（保存时自动补 /音频导出 后缀；留空沿用系统配置）</summary>
+        [SugarColumn(Length = 500, IsNullable = true)]
+        public string AudioExportPath { get; set; }
+
+        /// <summary>抖音授权页音频导出开关；开启后该账号新下载的视频自动导出音频</summary>
+        [SugarColumn(IsNullable = true)]
+        public bool? DownAudio { get; set; }
     }
 }

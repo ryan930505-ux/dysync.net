@@ -26,7 +26,7 @@ const props = defineProps<{
   status: string;
   data?: { name: string; count: number; bytes: number }[];
 }>();
-const emit = defineEmits<{ (e: 'update:days', days: number): void }>();
+const emit = defineEmits<{ (e: 'update:days', days: number): void; (e: 'select', tag: string): void }>();
 const ranges = [{ days: 0, label: '全部' }, { days: 7, label: '近7天' }, { days: 30, label: '近30天' }];
 const canvas = ref<HTMLDivElement>();
 const palette = [
@@ -56,6 +56,9 @@ watch([canvas, () => props.data], ([el, data], _, cleanup) => {
     };
   });
   const chart = echarts.init(el);
+  chart.on('click', (params: any) => {
+    if (params?.name) emit('select', String(params.name));
+  });
   function render() {
     const dark = document.documentElement.classList.contains('dark-mode');
     const color = dark ? '#c3cde1' : '#576680';
@@ -98,13 +101,14 @@ watch([canvas, () => props.data], ([el, data], _, cleanup) => {
           const average = bytes / count / 1e6;
           const size = bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + ' GB' : (bytes / 1e6).toFixed(2) + ' MB';
           return [p.name, '同步数量  ' + count + ' 条', '平均大小  ' + average.toFixed(2) + ' MB',
-            '文件总量  ' + size].join('\n');
+            '文件总量  ' + size, '点击查看该分类视频'].join('\n');
         },
       },
       xAxis: { ...xAxis, name: '平均文件大小 (MB) · 对数刻度', nameLocation: 'middle', nameGap: 29 },
       yAxis: { ...axis(1, chart.getHeight() - 90), name: '同步数量', nameGap: 12 },
       series: [{
         type: 'effectScatter', data: points, encode: { x: 0, y: 1 }, clip: false,
+        cursor: 'pointer',
         rippleEffect: { number: 2, scale: 1.55, brushType: 'stroke' },
         animationDuration: 580,
         animationEasing: 'backOut',

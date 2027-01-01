@@ -22,7 +22,7 @@ namespace dy.net.job
 
         protected override Task<List<DouyinCookie>> GetSyncCookies()
         {
-            return douyinCookieService.GetOpendCookiesAsync(x => !string.IsNullOrWhiteSpace(x.SeriesPath));
+            return douyinCookieService.GetOpendCookiesAsync(x => !string.IsNullOrWhiteSpace(x.SeriesPath) || !string.IsNullOrWhiteSpace(x.SavePath));
         }
         protected override string CreateSaveFolder(DouyinCookie cookie, Aweme item, AppConfig config, DouyinFollowed followed, DouyinCollectCate cate)
         {

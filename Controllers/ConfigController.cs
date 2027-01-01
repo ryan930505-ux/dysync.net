@@ -8,6 +8,7 @@ using jzc.http.lib;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json;
+using SqlSugar;
 using System.Net;
 using System.Security.Claims;
 using System.Text.RegularExpressions;
@@ -26,10 +27,8 @@ namespace dy.net.Controllers
         private readonly DouyinFollowService douyinFollowService;
         private readonly DouyinCookieService douyinCookieService;
         private readonly DouyinHttpClientService httpClientService;
-        private readonly DatabaseMigrationService databaseMigrationService;
-        private readonly DatabaseMigrationJobService databaseMigrationJobService;
-        private readonly ApplicationRestartService applicationRestartService;
         private readonly DouyinQrLoginService qrLoginService;
+        private readonly ISqlSugarClient _db;
 
 
 
@@ -40,10 +39,8 @@ namespace dy.net.Controllers
             DouyinFollowService douyinFollowService,
             DouyinCookieService douyinCookieService,
             DouyinHttpClientService httpClientService,
-            DatabaseMigrationService databaseMigrationService,
-            DatabaseMigrationJobService databaseMigrationJobService,
-            ApplicationRestartService applicationRestartService,
-            DouyinQrLoginService qrLoginService)
+            DouyinQrLoginService qrLoginService,
+            ISqlSugarClient db)
         {
             this.qrLoginService = qrLoginService;
             this.dyCookieService = dyCookieService;
@@ -52,85 +49,8 @@ namespace dy.net.Controllers
             this.douyinFollowService = douyinFollowService;
             this.douyinCookieService = douyinCookieService;
             this.httpClientService = httpClientService;
-            this.databaseMigrationService = databaseMigrationService;
-            this.databaseMigrationJobService = databaseMigrationJobService;
-            this.applicationRestartService = applicationRestartService;
+            this._db = db;
         }
-
-        /// <summary>当前持久化数据库状态。连接字符串不会返回前端。</summary>
-        [HttpGet("database/status")]
-        public IActionResult GetDatabaseStatus()
-        {
-            return ApiResult.Success(databaseMigrationService.GetStatus());
-        }
-
-        /// <summary>首次登录时确认继续使用 SQLite，并持久化用户选择。</summary>
-        [HttpPost("database/select-sqlite")]
-        public IActionResult SelectSqliteDatabase()
-        {
-            try
-            {
-                databaseMigrationService.ConfirmSqliteSelection();
-                return ApiResult.Success();
-            }
-            catch (Exception ex)
-            {
-                return ApiResult.Fail(ex.GetBaseException().Message);
-            }
-        }
-
-        /// <summary>保存当前 Compose 数据库连接，供解除环境变量绑定后继续连接旧库。</summary>
-        [HttpPost("database/prepare-migration")]
-        public IActionResult PrepareDatabaseMigration()
-        {
-            try
-            {
-                databaseMigrationService.PrepareMigration();
-                return ApiResult.Success(new { message = "当前数据库连接已保存。移除 Compose 数据库变量后重建，仍会连接原数据库。" });
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning("准备数据库迁移失败：{ErrorType}", ex.GetType().Name);
-                return ApiResult.Fail("无法保存当前数据库连接，请检查持久化目录写入权限和后台日志");
-            }
-        }
-
-        /// <summary>将当前数据库的业务数据迁移到 SQLite/MySQL/PostgreSQL。</summary>
-        [HttpPost("database/migrate")]
-        public IActionResult MigrateDatabase([FromBody] DatabaseMigrationRequest request)
-        {
-            try
-            {
-                var status = databaseMigrationJobService.Start(request);
-                return ApiResult.Success(status, "迁移任务已提交，请稍后刷新查看进度");
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Error(ex, "数据库迁移失败");
-                return ApiResult.Fail(ex.GetBaseException().Message);
-            }
-        }
-
-        /// <summary>查询后台数据库迁移进度；同一用户每 5 秒最多查询一次。</summary>
-        [HttpGet("database/migration/status")]
-        public IActionResult GetDatabaseMigrationStatus()
-        {
-            var clientKey = User.FindFirstValue(ClaimTypes.NameIdentifier)
-                ?? User.Identity?.Name
-                ?? HttpContext.Connection.RemoteIpAddress?.ToString()
-                ?? "anonymous";
-
-            if (!databaseMigrationJobService.TryGetStatus(
-                clientKey, out var status, out var retryAfterSeconds))
-            {
-                return ApiResult.Fail(
-                    $"刷新过于频繁，请 {retryAfterSeconds} 秒后再试",
-                    data: new { retryAfterSeconds });
-            }
-
-            return ApiResult.Success(status);
-        }
-
 
         /// <summary>
         /// 导出配置
@@ -220,6 +140,28 @@ namespace dy.net.Controllers
         {
             var init = await dyCookieService.IsInit();
             return ApiResult.Success(init);
+        }
+
+        /// <summary>首次初始化页的默认分类目录；飞牛定制包优先复用用户已有的抖音下载目录。</summary>
+        [HttpGet("default-init")]
+        [AllowAnonymous]
+        public IActionResult DefaultInit()
+        {
+            var root = ResolveDefaultMediaRoot();
+            string PathFor(string suffix) => DouyinPathLayout.EnsureSuffix(root, suffix);
+
+            return ApiResult.Success(new
+            {
+                root,
+                savePath = PathFor(DouyinPathLayout.CollectSuffix),
+                favSavePath = PathFor(DouyinPathLayout.FavoriteSuffix),
+                upSavePath = PathFor(DouyinPathLayout.FollowSuffix),
+                mixPath = PathFor(DouyinPathLayout.MixSuffix),
+                seriesPath = PathFor(DouyinPathLayout.SeriesSuffix),
+                liveSavePath = PathFor(DouyinPathLayout.LiveSuffix),
+                audioExportPath = PathFor(DouyinPathLayout.AudioSuffix),
+                liveFormat = "mp4"
+            });
         }
 
 
@@ -331,9 +273,7 @@ namespace dy.net.Controllers
         /// </summary>
         [HttpPost("deskinit")]
         [AllowAnonymous]
-        public async Task<IActionResult> DeskInitAsync(
-            [FromBody] DeskInitRequest dyUserCookies,
-            CancellationToken cancellationToken)
+        public async Task<IActionResult> DeskInitAsync([FromBody] DeskInitRequest dyUserCookies)
         {
             // 1. 基础赋值
             dyUserCookies.Id = IdGener.GetLong().ToString();
@@ -342,6 +282,15 @@ namespace dy.net.Controllers
             var (Success, Message) = ValidatePaths(dyUserCookies);
             if (!Success)
                 return ApiResult.Fail(Message);
+
+            // 初始化页展示的是完整分类目录；填写了哪一类，就默认开启哪一类同步/导出。
+            dyUserCookies.DownCollect = !string.IsNullOrWhiteSpace(dyUserCookies.SavePath);
+            dyUserCookies.DownFavorite = !string.IsNullOrWhiteSpace(dyUserCookies.FavSavePath);
+            dyUserCookies.DownFollowd = !string.IsNullOrWhiteSpace(dyUserCookies.UpSavePath);
+            dyUserCookies.DownMix = !string.IsNullOrWhiteSpace(dyUserCookies.MixPath);
+            dyUserCookies.DownSeries = !string.IsNullOrWhiteSpace(dyUserCookies.SeriesPath);
+            dyUserCookies.DownLive = !string.IsNullOrWhiteSpace(dyUserCookies.LiveSavePath);
+            dyUserCookies.DownAudio = !string.IsNullOrWhiteSpace(dyUserCookies.AudioExportPath);
 
             RemoveCookieLineString(dyUserCookies);
             dyUserCookies.SecUserId = DouyinWebSigner.NormalizeSecUserId(dyUserCookies.SecUserId);
@@ -360,35 +309,56 @@ namespace dy.net.Controllers
                 return ApiResult.Fail("添加失败");
             }
 
-            if (!string.Equals(
-                DatabaseKinds.Normalize(dyUserCookies.DatabaseType),
-                DatabaseKinds.Sqlite,
-                StringComparison.Ordinal))
+            return ApiResult.Success();
+        }
+
+        private static string ResolveDefaultMediaRoot()
+        {
+            if (UserPathGuard.IsFnos)
             {
+                var preferred = "/vol1/1000/手机资料备份/抖音下载";
+                var candidates = new List<string>
+                {
+                    preferred,
+                    "/vol1/1000/抖音下载"
+                };
+
                 try
                 {
-                    var migration = await databaseMigrationService.MigrateAsync(
-                        new DatabaseMigrationRequest
+                    // fnOS 存储卷通常挂载在 /vol1、/vol2；不能只枚举 /vol1 下面的目录。
+                    var volumes = Directory.GetDirectories("/")
+                        .Where(p => Regex.IsMatch(Path.GetFileName(p), @"^vol\d+$", RegexOptions.IgnoreCase))
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    foreach (var volume in volumes)
+                    {
+                        candidates.Add(Path.Combine(volume, "1000", "手机资料备份", "抖音下载"));
+                        candidates.Add(Path.Combine(volume, "1000", "抖音下载"));
+
+                        try
                         {
-                            DbType = dyUserCookies.DatabaseType,
-                            ConnectionString = dyUserCookies.DatabaseConnectionString,
-                            Host = dyUserCookies.DatabaseHost,
-                            Port = dyUserCookies.DatabasePort,
-                            UserName = dyUserCookies.DatabaseUserName,
-                            Password = dyUserCookies.DatabasePassword,
-                            DatabaseName = dyUserCookies.DatabaseName
-                        }, cancellationToken);
-                    applicationRestartService.RestartAfterResponse();
-                    return ApiResult.Success(migration, "初始化及数据库迁移成功，后台服务正在热重启");
+                            foreach (var userRoot in Directory.GetDirectories(volume))
+                            {
+                                candidates.Add(Path.Combine(userRoot, "手机资料备份", "抖音下载"));
+                                candidates.Add(Path.Combine(userRoot, "抖音下载"));
+                            }
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            // 某些卷目录不可枚举时使用固定候选。
+                        }
+                    }
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
-                    Serilog.Log.Error(ex, "初始化阶段数据库迁移失败");
-                    return ApiResult.Fail($"Cookie 配置已保存，但数据库迁移失败：{ex.GetBaseException().Message}");
+                    // 枚举失败时仍返回首选建议路径，保存阶段会做完整权限和目录校验。
                 }
+
+                return candidates.FirstOrDefault(Directory.Exists) ?? preferred;
             }
 
-            return ApiResult.Success();
+            return Path.Combine(AppContext.BaseDirectory, "downloads");
         }
 
         /// <summary>
@@ -402,31 +372,48 @@ namespace dy.net.Controllers
                 return (false, "收藏存储路径不能为空");
             }
 
-            var pathsToCheck = new (string Label, Func<string> Get, Action<string> Set)[]
+            var pathsToCheck = new (string Label, string Suffix, Func<string> Get, Action<string> Set)[]
             {
-                ("收藏存储路径", () => cookie.SavePath, value => cookie.SavePath = value),
-                ("喜欢视频存储路径", () => cookie.FavSavePath, value => cookie.FavSavePath = value),
-                ("博主视频存储路径", () => cookie.UpSavePath, value => cookie.UpSavePath = value),
-                ("合集存储路径", () => cookie.MixPath, value => cookie.MixPath = value),
-                ("短剧存储路径", () => cookie.SeriesPath, value => cookie.SeriesPath = value)
+                ("收藏存储路径", DouyinPathLayout.CollectSuffix, () => cookie.SavePath, value => cookie.SavePath = value),
+                ("喜欢视频存储路径", DouyinPathLayout.FavoriteSuffix, () => cookie.FavSavePath, value => cookie.FavSavePath = value),
+                ("博主视频存储路径", DouyinPathLayout.FollowSuffix, () => cookie.UpSavePath, value => cookie.UpSavePath = value),
+                ("合集存储路径", DouyinPathLayout.MixSuffix, () => cookie.MixPath, value => cookie.MixPath = value),
+                ("短剧存储路径", DouyinPathLayout.SeriesSuffix, () => cookie.SeriesPath, value => cookie.SeriesPath = value),
+                ("录屏存储路径", DouyinPathLayout.LiveSuffix, () => cookie.LiveSavePath, value => cookie.LiveSavePath = value),
+                ("音频导出路径", DouyinPathLayout.AudioSuffix, () => cookie.AudioExportPath, value => cookie.AudioExportPath = value)
             };
 
-            foreach (var (label, get, set) in pathsToCheck)
+            foreach (var (label, suffix, get, set) in pathsToCheck)
             {
                 var path = get();
                 if (string.IsNullOrWhiteSpace(path))
                     continue;
 
+                // 用户只需填写根目录，保存时统一追加分类后缀（已带同后缀则保持不变）。
+                path = DouyinPathLayout.EnsureSuffix(path, suffix);
                 string safePath;
                 try
                 {
-                    safePath = UserPathGuard.ValidateDirectory(path, label, mustExist: true);
+                    // 新增的分类子目录可能还没有创建：先校验父级根目录合法，再创建子目录。
+                    safePath = UserPathGuard.ValidateDirectory(path, label, mustExist: false);
                 }
                 catch (UserPathException ex)
                 {
                     return (false, ex.Message);
                 }
 
+                if (!Directory.Exists(safePath))
+                {
+                    try
+                    {
+                        // 映射地址及其父级目录不存在时一并自动创建，避免首次改路径因缺目录无法保存。
+                        Directory.CreateDirectory(safePath);
+                    }
+                    catch (Exception ex)
+                    {
+                        return (false, $"{label}创建失败：{ex.Message}");
+                    }
+                }
                 set(safePath);
 
                 if (!DouyinFileUtils.HasDirectoryReadWritePermission(safePath))
@@ -515,7 +502,7 @@ namespace dy.net.Controllers
                 if (result)
                 {
                     await ReStartJobAsync();
-                    return ApiResult.Success(new { id = dyUserCookies.Id });
+                    return ApiResult.Success(new { id = dyUserCookies.Id }, "保存成功，同步任务将在5-10秒后重新启动...");
                 }
                 return ApiResult.Fail("更新失败");
             }

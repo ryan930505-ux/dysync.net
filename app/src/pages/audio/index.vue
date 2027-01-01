@@ -15,9 +15,22 @@
         <a-button :loading="loading" @click="load">
           <ReloadOutlined />刷新
         </a-button>
+        <a-button :type="manageMode ? 'primary' : 'default'" @click="toggleManage">
+          {{ manageMode ? '退出管理' : '批量管理' }}
+        </a-button>
       </div>
     </div>
-    <a-table class="audio-record-table" size="small" bordered row-key="id" :columns="columns" :data-source="records" :loading="loading" :pagination="pagination" table-layout="fixed" :scroll="{ x: 780, y: '100%' }" @change="changePage">
+    <div v-if="manageMode" class="audio-batch-bar">
+      <span class="audio-batch-count">已选 {{ selectedIds.length }} 条</span>
+      <a-button size="small" :disabled="!records.length" @click="selectCurrentPage">全选本页</a-button>
+      <a-button size="small" :disabled="!selectedIds.length" @click="selectedIds = []">清空选择</a-button>
+      <div class="audio-batch-actions">
+        <a-button size="small" :loading="batchReexporting" :disabled="!selectedIds.length || batchBusy" @click="batchReExport">批量重新导出</a-button>
+        <a-button size="small" :loading="batchDownloading" :disabled="!selectedIds.length || batchBusy" @click="batchDownload">批量下载</a-button>
+        <a-button size="small" danger :loading="batchDeleting" :disabled="!selectedIds.length || batchBusy" @click="batchDelete">批量删除</a-button>
+      </div>
+    </div>
+    <a-table class="audio-record-table" size="small" bordered row-key="id" :columns="columns" :data-source="records" :loading="loading" :pagination="pagination" :row-selection="rowSelection" table-layout="fixed" :scroll="{ x: 780, y: '100%' }" @change="changePage">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'audioName'">
           <button type="button" class="audio-name" :title="audioName(record)" @click="showDetails(record)">{{ audioName(record) }}</button>
@@ -74,11 +87,11 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import dayjs from 'dayjs';
 import axios, { CancelTokenSource } from 'axios';
-import { message } from 'ant-design-vue';
+import { message, Modal } from 'ant-design-vue';
 import { SearchOutlined, ReloadOutlined, DownloadOutlined, SyncOutlined, PlayCircleOutlined } from '@ant-design/icons-vue';
 import AudioExportModal from '@/components/audio/AudioExportModal.vue';
 import AuthorAutocomplete from '@/components/AuthorAutocomplete.vue';
-import { listAudioExports, downloadAudioExport, fetchAudioExport } from '@/utils/audioExport';
+import { listAudioExports, downloadAudioExport, fetchAudioExport, batchReExportAudioExports, batchDeleteAudioExports, batchDownloadAudioExports } from '@/utils/audioExport';
 import type { AudioExportRecord } from '@/utils/audioExport';
 import { useUnbounded } from '@/utils/useTheme';
 import { useAvailablePageHeight } from '@/utils/useAvailablePageHeight';
@@ -95,6 +108,17 @@ const page = ref(1),
   total = ref(0),
   loading = ref(false),
   downloading = ref('');
+const manageMode = ref(false);
+const selectedIds = ref<string[]>([]);
+const batchReexporting = ref(false);
+const batchDeleting = ref(false);
+const batchDownloading = ref(false);
+const batchBusy = computed(() => batchReexporting.value || batchDeleting.value || batchDownloading.value);
+const rowSelection = computed(() => manageMode.value ? {
+  selectedRowKeys: selectedIds.value,
+  onChange: (keys: (string | number)[]) => { selectedIds.value = keys.map(String); },
+  columnWidth: 42,
+} : undefined);
 const statuses: Record<string, { label: string; color: string }> = {
   queued: { label: '排队中', color: 'default' },
   processing: { label: '处理中', color: 'processing' },
@@ -158,11 +182,21 @@ function search() {
   appliedFilters = { ...filters };
   revision++;
   page.value = 1;
+  selectedIds.value = [];
   load();
 }
 function reset() {
   Object.assign(filters, { author: '', title: '', status: '', format: '' });
   search();
+}
+function toggleManage() {
+  manageMode.value = !manageMode.value;
+  if (!manageMode.value) selectedIds.value = [];
+}
+function selectCurrentPage() {
+  const ids = new Set(selectedIds.value);
+  records.value.forEach(record => ids.add(record.id));
+  selectedIds.value = [...ids];
 }
 function changePage(p: { current: number; pageSize: number }) {
   page.value = p.pageSize === pageSize.value ? p.current : 1;
@@ -193,6 +227,69 @@ async function download(record: AudioExportRecord) {
     downloading.value = '';
   }
 }
+function batchReExport() {
+  const ids = [...selectedIds.value];
+  if (!ids.length || batchBusy.value) return;
+  Modal.confirm({
+    title: `批量重新导出 ${ids.length} 条音频？`,
+    content: '保持各自格式和文件名重新加入导出队列，完成后替换旧音频；排队中或处理中的任务会跳过。',
+    okText: '重新导出',
+    cancelText: '取消',
+    onOk: async () => {
+      batchReexporting.value = true;
+      try {
+        const result: any = await batchReExportAudioExports(ids);
+        message.success(result.message || '已重新加入导出队列');
+        selectedIds.value = [];
+        await load();
+      } catch (error: any) {
+        message.error(error?.message || '批量重新导出失败');
+      } finally { batchReexporting.value = false; }
+    },
+  });
+}
+function batchDelete() {
+  const ids = [...selectedIds.value];
+  if (!ids.length || batchBusy.value) return;
+  Modal.confirm({
+    title: `批量删除 ${ids.length} 条音频导出记录？`,
+    content: '将同时删除已导出的音频文件，不会影响原视频；排队中或处理中的任务会跳过。',
+    okText: '批量删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      batchDeleting.value = true;
+      try {
+        const result: any = await batchDeleteAudioExports(ids);
+        message.success(result.message || '批量删除完成');
+        if (!result?.data?.fileFailed) selectedIds.value = [];
+        page.value = 1;
+        await load();
+      } catch (error: any) {
+        message.error(error?.message || '批量删除失败');
+      } finally { batchDeleting.value = false; }
+    },
+  });
+}
+async function batchDownload() {
+  const ids = [...selectedIds.value];
+  if (!ids.length || batchBusy.value) return;
+  batchDownloading.value = true;
+  try {
+    const blob = await batchDownloadAudioExports(ids);
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    const stamp = dayjs().format('YYYYMMDD_HHmmss');
+    anchor.href = url;
+    anchor.download = `音频导出_${stamp}.zip`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.success('已打包下载所选成功音频');
+  } catch (error: any) {
+    message.error(error?.message || '批量下载失败，所选音频可能没有可下载的文件');
+  } finally { batchDownloading.value = false; }
+}
+
 const previewVisible = ref(false), previewLoading = ref(false), previewUrl = ref(''), previewError = ref('');
 const previewRecord = ref<AudioExportRecord>();
 const audioPlayer = ref<HTMLAudioElement>();
@@ -239,6 +336,11 @@ onUnmounted(() => {
 });
 </script>
 <style scoped>
+.audio-batch-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; padding: 8px 12px; border: 1px solid #e6eaf2; border-radius: 10px; background: #fafbfe; }
+.audio-batch-count { font-size: 13px; color: #555; margin-right: 4px; }
+.audio-batch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+html.dark-mode .audio-batch-bar { background: #232436; border-color: #34364c; }
+html.dark-mode .audio-batch-count { color: #c8cad6; }
 .audio-preview-name { overflow-wrap: anywhere; }
 .audio-preview-player { width: 100%; }
 .audio-name {

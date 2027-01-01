@@ -91,17 +91,20 @@ public class AudioExportWorker : BackgroundService
                 await db.Updateable(task).ExecuteCommandAsync();
                 try
                 {
+                    var video = await db.Queryable<DouyinVideo>().InSingleAsync(task.VideoId);
+                    if (video == null) throw new InvalidOperationException("本地视频不存在，请先完成同步");
+
                     if (!IsFpk) task.OutputPath = ResolveOutputPath(task);
                     else if (string.IsNullOrWhiteSpace(task.OutputPath))
                     {
                         var config = await db.Queryable<AppConfig>().FirstAsync();
-                        task.OutputPath = ResolveOutputPath(task, config?.AudioExportPath);
+                        var cookie = !string.IsNullOrWhiteSpace(video.CookieId)
+                            ? await db.Queryable<DouyinCookie>().InSingleAsync(video.CookieId) : null;
+                        task.OutputPath = ResolveOutputPath(task, cookie?.AudioExportPath ?? config?.AudioExportPath);
                     }
 
                     // 旧任务可能带着升级前写入的路径，真正写盘前再校验一次。
                     task.OutputPath = UserPathGuard.ValidateFilePathForWrite(GetOutputPath(task), "音频导出路径");
-                    var video = await db.Queryable<DouyinVideo>().InSingleAsync(task.VideoId);
-                    if (video == null) throw new InvalidOperationException("本地视频不存在，请先完成同步");
                     var videoPath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径");
                     if (!File.Exists(videoPath)) throw new InvalidOperationException("本地视频不存在，请先完成同步");
                     Directory.CreateDirectory(Path.GetDirectoryName(GetOutputPath(task))!);
@@ -172,7 +175,18 @@ public class AudioExportWorker : BackgroundService
             var shared = await db.Queryable<AudioExport>()
                 .Where(x => x.Id != task.Id && (x.OutputPath == path || x.PreviousOutputPath == path)
                     && (x.VideoId != task.VideoId || x.Format != task.Format)).AnyAsync();
-            if (!shared) File.Delete(safePath);
+            if (!shared)
+            {
+                try
+                {
+                    File.Delete(safePath);
+                }
+                catch (Exception ex)
+                {
+                    // 新音频已经生成；旧文件被占用或无权限时不应把本次成功导出标记为失败。
+                    Log.Warning(ex, "新音频已生成，但旧音频清理失败：{Path}", safePath);
+                }
+            }
         }
         // Successful replacement collapses legacy duplicate records instead of renaming their history.
         await db.Deleteable<AudioExport>()

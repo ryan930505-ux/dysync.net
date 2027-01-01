@@ -3,6 +3,7 @@ using dy.net.model.dto;
 using dy.net.model.entity;
 using dy.net.utils;
 using SqlSugar;
+using System.Linq.Expressions;
 
 namespace dy.net.repository
 {
@@ -134,16 +135,21 @@ namespace dy.net.repository
 
             if (string.Equals(dto.Order, "random", StringComparison.OrdinalIgnoreCase))
             {
-                // 跨数据库的随机排序没法稳定翻页，所以只取 id 在内存里按种子洗牌，再取这一页的完整记录
-                var ids = await BuildFeedQuery(dto).Select(x => x.Id).ToListAsync();
-                var pageIds = DouyinFeedTypes.Shuffle(ids, dto.Seed).Skip(skip).Take(dto.PageSize).ToList();
+                // 随机顺序必须在所有分页请求间保持一致：只取 Id 后用固定种子洗牌，再按页截取。
+                // 不依赖数据库随机函数，也避免每页重新洗牌导致重复/漏项。
+                var allIds = await BuildFeedQuery(dto)
+                    .OrderBy(x => x.Id, OrderByType.Asc)
+                    .Select(x => x.Id)
+                    .ToListAsync();
+                var shuffledIds = DouyinFeedTypes.Shuffle(allIds, dto.Seed);
+                var pageIds = shuffledIds.Skip(skip).Take(dto.PageSize).ToList();
                 if (pageIds.Count == 0)
-                    return (new List<DouyinVideo>(), ids.Count);
+                    return (new List<DouyinVideo>(), allIds.Count);
 
                 var rows = await GetByIds(pageIds);
                 var byId = rows.ToDictionary(x => x.Id);
                 var ordered = pageIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
-                return (ordered, ids.Count);
+                return (ordered, allIds.Count);
             }
 
             var query = BuildFeedQuery(dto);
@@ -155,19 +161,41 @@ namespace dy.net.repository
             return (list, totalCount);
         }
 
+        /// <summary>「刷视频 / 随机复习」用：返回当前范围下所有可播放视频的 Id（顺序固定）。</summary>
+        public async Task<List<string>> GetFeedIdsAsync(DouyinFeedRequestDto dto)
+        {
+            // 随机复习按发布时间从早到晚排队：先复习时间最久的视频。
+            return await BuildFeedQuery(dto)
+                .OrderBy(x => x.CreateTime, OrderByType.Asc)
+                .OrderBy(x => x.Id, OrderByType.Asc)
+                .Select(x => x.Id)
+                .ToListAsync();
+        }
+
         /// <summary>
         /// 各类型可播放视频的数量
         /// </summary>
         public async Task<Dictionary<VideoTypeEnum, int>> GetFeedTypeCountsAsync(string cookieId, string authorId = null)
         {
-            var grouped = await BuildFeedQuery(new DouyinFeedRequestDto { CookieId = cookieId, AuthorId = authorId })
-                .GroupBy(x => x.ViedoType)
-                .Select(x => new { Type = x.ViedoType, Count = SqlFunc.AggregateCount(x.Id) })
-                .ToListAsync();
-            // 类型列允许为空，空值和 0 会映射到同一个枚举值，所以再合并一次
-            return grouped
-                .GroupBy(x => x.Type)
-                .ToDictionary(x => x.Key, x => x.Sum(item => item.Count));
+            var result = new Dictionary<VideoTypeEnum, int>();
+            foreach (var type in new[] { DouyinFeedTypes.Favorite, DouyinFeedTypes.Follow, DouyinFeedTypes.Collect, DouyinFeedTypes.Mix, DouyinFeedTypes.Series })
+            {
+                // Exists 不会放大主表行数，Count 在数据库执行；不再读取全部视频和分类关联到内存去重。
+                var count = await BuildFeedQuery(new DouyinFeedRequestDto
+                {
+                    CookieId = cookieId,
+                    AuthorId = authorId,
+                    Type = type
+                }).CountAsync();
+                if (count > 0 && DouyinFeedTypes.ToVideoTypes(type)?.FirstOrDefault() is VideoTypeEnum primaryType)
+                    result[primaryType] = count;
+            }
+            return result;
+        }
+
+        public Task<int> GetFeedTotalCountAsync(string cookieId, string authorId = null)
+        {
+            return BuildFeedQuery(new DouyinFeedRequestDto { CookieId = cookieId, AuthorId = authorId }).CountAsync();
         }
 
         public async Task<int> GetFeedAuthorCountAsync(string cookieId)
@@ -179,13 +207,55 @@ namespace dy.net.repository
                 .CountAsync();
         }
 
-        /// <summary>
-        /// 按博主汇总本地可播放的视频。博主数量有限，全部取回后由调用方排序、搜索和分页
-        /// </summary>
-        public async Task<List<DouyinFeedAuthorDto>> GetFeedAuthorsAsync(string cookieId)
+        /// <summary>抖音关注表中的实际关注数量；IsNoFollowed 是手动添加博主，不计入抖音关注总数。</summary>
+        public async Task<int> GetFollowAuthorCountAsync(string cookieId)
         {
-            return await BuildFeedQuery(new DouyinFeedRequestDto { CookieId = cookieId })
+            return await Db.Queryable<DouyinFollowed>()
+                .Where(x => !x.IsNoFollowed)
+                .WhereIF(!string.IsNullOrWhiteSpace(cookieId), f =>
+                    SqlFunc.Subqueryable<DouyinCookie>()
+                        .Where(c => c.Id == cookieId && c.MyUserId == f.mySelfId)
+                        .Any())
+                .CountAsync();
+        }
+
+        /// <summary>
+        /// 按博主汇总并在数据库完成搜索、排序和分页，避免博主较多时把整组结果加载到内存。
+        /// </summary>
+        public async Task<(List<DouyinFeedAuthorDto> List, int Total)> GetFeedAuthorsPageAsync(
+            string cookieId, string keyword, string order, int pageIndex, int pageSize,
+            string type = null, string collectionId = null)
+        {
+            keyword = keyword?.Trim();
+            Expression<Func<DouyinVideo, bool>> predicate = x => false;
+            if (!string.IsNullOrWhiteSpace(keyword))
+            {
+                // 兼容早期 AuthorId 为空、只有作者名的记录，并匹配昵称或抖音号。
+                foreach (var field in new Expression<Func<DouyinVideo, string>>[]
+                {
+                    x => x.Author,
+                    x => x.AuthorId,
+                    x => x.DyUserId
+                })
+                {
+                    var parameter = field.Parameters[0];
+                    var contains = Expression.Call(
+                        Expression.Coalesce(field.Body, Expression.Constant(string.Empty)),
+                        typeof(string).GetMethod(nameof(string.Contains), new[] { typeof(string) }),
+                        Expression.Constant(keyword));
+                    predicate = Expression.Lambda<Func<DouyinVideo, bool>>(
+                        Expression.OrElse(predicate.Body, contains), parameter);
+                }
+            }
+
+            var query = BuildFeedQuery(new DouyinFeedRequestDto
+                {
+                    CookieId = cookieId,
+                    Type = type,
+                    CollectionId = collectionId
+                })
                 .Where(x => x.AuthorId != null && x.AuthorId != "")
+                .WhereIF(predicate.Body is not ConstantExpression { Value: false }, predicate)
                 .GroupBy(x => x.AuthorId)
                 .Select(x => new DouyinFeedAuthorDto
                 {
@@ -193,10 +263,19 @@ namespace dy.net.repository
                     Name = SqlFunc.AggregateMax(x.Author),
                     Count = SqlFunc.AggregateCount(x.Id),
                     LatestSyncTime = SqlFunc.AggregateMax(x.SyncTime),
-                    // id 是递增的雪花 id，最大的就是最近同步的那条，用它取头像和封面
+                    LatestCreateTime = SqlFunc.AggregateMax(x.CreateTime),
                     SampleVideoId = SqlFunc.AggregateMax(x.Id)
-                })
-                .ToListAsync();
+                });
+            query = (order ?? string.Empty).ToLowerInvariant() switch
+            {
+                "latest" => query.OrderBy(x => x.LatestSyncTime, OrderByType.Desc)
+                    .OrderBy(x => x.LatestCreateTime, OrderByType.Desc).OrderBy(x => x.AuthorId),
+                "name" => query.OrderBy(x => x.Name).OrderBy(x => x.AuthorId),
+                _ => query.OrderBy(x => x.Count, OrderByType.Desc).OrderBy(x => x.AuthorId)
+            };
+            RefAsync<int> total = 0;
+            var list = await query.ToPageListAsync(pageIndex, pageSize, total);
+            return (list, total.Value);
         }
 
         public async Task<List<DouyinCollectionCardDto>> GetCollectionCardsAsync(string cookieId)
@@ -250,19 +329,37 @@ namespace dy.net.repository
             var types = DouyinFeedTypes.ToVideoTypes(dto.Type);
             var firstType = types?[0] ?? default;
             var secondType = types != null && types.Length > 1 ? types[1] : firstType;
+            var filterTypes = types != null;
+            var tag = dto.Tag?.Trim();
+            var uncategorized = tag == "未分类";
+            var collectionId = string.IsNullOrWhiteSpace(dto.CollectionId) ? null : dto.CollectionId.Trim();
             return Db.Queryable<DouyinVideo>()
                 // 只下载了图片或音频的记录没有视频文件，播放不了
                 .Where(x => x.VideoSavePath != null && x.VideoSavePath.EndsWith(".mp4"))
-                .WhereIF(types != null, x => x.ViedoType == firstType || x.ViedoType == secondType)
+                // 同一作品允许同时属于喜欢/收藏/关注/合集/短剧：主类型或分类关联命中任一都显示
+                .WhereIF(filterTypes, x => x.ViedoType == firstType || x.ViedoType == secondType
+                    || SqlFunc.Subqueryable<DouyinVideoCategory>()
+                        .Where(c => c.VideoId == x.Id && (c.Type == firstType || c.Type == secondType)).Any())
+                .WhereIF(uncategorized, x => x.Tag1 == null || x.Tag1 == "")
+                .WhereIF(!uncategorized && !string.IsNullOrWhiteSpace(tag), x => x.Tag1 == tag)
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.CookieId), x => x.CookieId == dto.CookieId)
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.AuthorId), x => x.AuthorId == dto.AuthorId)
-                .WhereIF(dto.CollectionId == "default", x => x.ViedoType == VideoTypeEnum.dy_collects)
-                .WhereIF(dto.CollectionId == "ungrouped", x => x.ViedoType == VideoTypeEnum.dy_custom_collect &&
-                    (x.CateXId == null || x.CateXId == "") && (x.CateId == null || x.CateId == ""))
-                .WhereIF(!string.IsNullOrWhiteSpace(dto.CollectionId) && dto.CollectionId != "default" && dto.CollectionId != "ungrouped",
-                    x => x.ViedoType == VideoTypeEnum.dy_custom_collect && (x.CateXId == dto.CollectionId || x.CateId == dto.CollectionId))
+                .WhereIF(collectionId == "default", x => x.ViedoType == VideoTypeEnum.dy_collects
+                    || SqlFunc.Subqueryable<DouyinVideoCategory>()
+                        .Where(c => c.VideoId == x.Id && c.Type == VideoTypeEnum.dy_collects).Any())
+                .WhereIF(collectionId == "ungrouped", x => (x.ViedoType == VideoTypeEnum.dy_custom_collect
+                        && (x.CateXId == null || x.CateXId == "") && (x.CateId == null || x.CateId == ""))
+                    || SqlFunc.Subqueryable<DouyinVideoCategory>()
+                        .Where(c => c.VideoId == x.Id && c.Type == VideoTypeEnum.dy_custom_collect
+                            && (c.CateXId == null || c.CateXId == "") && (c.CateId == null || c.CateId == "")).Any())
+                .WhereIF(!string.IsNullOrWhiteSpace(collectionId) && collectionId != "default" && collectionId != "ungrouped",
+                    x => x.CateXId == collectionId || x.CateId == collectionId
+                        || SqlFunc.Subqueryable<DouyinVideoCategory>()
+                            .Where(c => c.VideoId == x.Id && (c.CateXId == collectionId || c.CateId == collectionId)).Any())
                 .WhereIF(!string.IsNullOrWhiteSpace(dto.Keyword),
                     x => x.VideoTitle.Contains(dto.Keyword) || x.Author.Contains(dto.Keyword));
+            // 关注分类只按视频自身的分类关联展示；OpenSync 仅控制后续是否继续翻页下载，
+            // 不能因为关闭同步、手动添加或 Cookie 主键与抖音 UID 不同而隐藏历史视频。
         }
 
         private ISugarQueryable<DouyinVideo> BuildAuthorVideoQuery(string authorId, string authorName)

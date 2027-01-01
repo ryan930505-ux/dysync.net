@@ -1,6 +1,5 @@
 <template>
   <a-card class="system-config-page" :bordered="false" :body-style="{ padding: '10px' }">
-    <a-form class="system-config-form" :model="formState" :label-col="labelCol" :rules="rules" :wrapper-col="wrapperCol" ref="formRef" label-align="right">
       <div v-if="statisticsReady === false" class="form-section">
         <h3 class="section-title">视频统计维护</h3>
         <p>重建前会暂停调度并停止运行中的任务，待任务退出后开始重建。完成或失败后恢复原调度状态。数据量较大时可能耗时较长，请勿重复点击。</p>
@@ -11,6 +10,12 @@
         <div class="settings-tabs-nav" role="tablist" aria-label="系统配置分类">
           <button v-for="tab in settingsTabs" :id="`settings-tab-${tab.key}`" :key="tab.key" type="button" role="tab" class="settings-tab-button" :class="{ 'settings-tab-active': activeSettingsTab === tab.key }" :aria-selected="activeSettingsTab === tab.key" :aria-controls="`settings-panel-${tab.key}`" :tabindex="activeSettingsTab === tab.key ? 0 : -1" @click="activeSettingsTab = tab.key" @keydown="handleSettingsTabKey($event, tab.key)">{{ tab.label }}</button>
         </div>
+        <section v-show="activeSettingsTab === 'cookie'" id="settings-panel-cookie" role="tabpanel" aria-labelledby="settings-tab-cookie">
+          <div class="settings-tab-panel settings-tab-panel--cookie">
+            <CookieTable />
+          </div>
+        </section>
+        <a-form v-show="activeSettingsTab !== 'cookie'" class="system-config-form" :model="formState" :label-col="labelCol" :rules="rules" :wrapper-col="wrapperCol" ref="formRef" label-align="right">
         <section v-show="activeSettingsTab === 'sync'" id="settings-panel-sync" role="tabpanel" aria-labelledby="settings-tab-sync">
           <div class="settings-tab-panel settings-tab-panel--narrow">
             <div class="form-section">
@@ -285,12 +290,6 @@
         <section v-show="activeSettingsTab === 'storage'" id="settings-panel-storage" role="tabpanel" aria-labelledby="settings-tab-storage">
           <div class="settings-tab-panel">
             <div class="form-section storage-config-section">
-              <h3 class="section-title">音频导出</h3>
-              <a-form-item v-if="isFpkDeployment" label="导出路径" name="AudioExportPath" :wrapper-col="{ span: 20 }">
-                <a-input v-model:value="formState.AudioExportPath" :disabled="componentDisabled" placeholder="请输入 NAS 绝对路径，留空使用应用数据目录" />
-                <div class="text-sm text-gray-500 mt-1">仅飞牛 FPK 使用。留空保存到应用数据目录的 auditexport 文件夹；应用需有读写权限。修改仅对新建或重新导出的任务生效。</div>
-              </a-form-item>
-              <p v-else-if="isDockerDeployment" class="text-sm text-gray-500">音频统一保存到 /app/auditexport。Docker 挂载宿主机目录到此路径即可；未挂载时保存在容器内部。</p>
               <h3 class="section-title">扩展存储</h3>
               <div class="storage-root-settings-grid">
                 <div class="storage-setting">
@@ -356,24 +355,35 @@
                 <span>仅影响后续新视频，不会移动已下载文件。</span>
               </div>
             </div>
+            <div class="form-section">
+              <h3 class="section-title">目录结构</h3>
+              <div class="flat-layout-row">
+                <div class="flat-layout-copy">
+                  <div class="flat-layout-switch-line">
+                    <a-switch v-model:checked="formState.FlatVideoStorage" />
+                    <strong>扁平目录结构</strong>
+                  </div>
+                  <p class="text-sm text-gray-500">
+                    开启后，新下载视频不再单独创建“视频标题”文件夹：关注保存为「关注/博主名/视频文件」，自定义收藏夹保存为「收藏/收藏夹名/视频文件」；关闭后恢复每个视频一个标题文件夹。
+                  </p>
+                  <p class="text-sm text-gray-500">开关自动保存，仅影响后续新下载，不会移动已有文件。</p>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
+        </a-form>
       </div>
-      <div class="bottom-config-actions">
+      <div v-show="activeSettingsTab !== 'cookie'" class="bottom-config-actions">
         <a-space size="middle">
-          <a-button type="primary" @click="onUpdate" v-if="componentDisabled">
-            <SaveOutlined />修改配置
-          </a-button>
-          <a-button type="primary" danger @click="onSubmit" v-if="!componentDisabled">
-            <CheckOutlined />确认保存
-          </a-button>
-          <a-button type="default" @click="onCancel" v-if="!componentDisabled">取消</a-button>
+          <span class="auto-save-tip" :class="{ 'save-error': configSaveState === 'error' }">
+            {{ configSaveState === 'saving' ? '正在自动保存…' : configSaveState === 'error' ? '自动保存失败，请检查输入后重试' : configSaveState === 'dirty' ? '等待自动保存…' : '设置已自动保存并生效' }}
+          </span>
         </a-space>
       </div>
-    </a-form>
   </a-card>
 
-  <div class="config-float-btn-container">
+  <div v-if="activeSettingsTab !== 'cookie'" class="config-float-btn-container">
     <!-- 主按钮 -->
     <a-tooltip title="配置导出导入" placement="left">
       <a-button class="main-float-btn" type="primary" shape="circle">
@@ -438,6 +448,8 @@ async function rebuildStatistics() {
 }
 
 import { reactive, toRaw, ref, watch, onMounted, computed, nextTick } from 'vue';
+import { useRoute } from 'vue-router';
+import CookieTable from '@/pages/cok/CookieTable.vue';
 import type { UnwrapRef } from 'vue';
 import { Form, Tooltip } from 'ant-design-vue';
 import type { Rule } from 'ant-design-vue/es/form';
@@ -459,8 +471,14 @@ import {
 const settingsTabs = [
   { key: 'sync', label: '同步配置' }, { key: 'download', label: '下载策略' },
   { key: 'naming', label: '命名规则' }, { key: 'storage', label: '存储位置' },
+  { key: 'cookie', label: '抖音授权' },
 ];
-const activeSettingsTab = ref('sync');
+const route = useRoute();
+const activeSettingsTab = ref(route.query.tab === 'cookie' ? 'cookie' : 'sync');
+watch(() => route.query.tab, (tab) => {
+  if (tab === 'cookie') activeSettingsTab.value = 'cookie';
+  else if (tab) activeSettingsTab.value = settingsTabs.some(item => item.key === tab) ? String(tab) : activeSettingsTab.value;
+});
 async function handleSettingsTabKey(event: KeyboardEvent, key: string) {
   const index = settingsTabs.findIndex(tab => tab.key === key);
   let target = index;
@@ -488,14 +506,17 @@ const template_options = [
 ];
 
 // 状态定义
-const componentDisabled = ref(true);
+const componentDisabled = ref(false);
+const configSaveState = ref<'saved' | 'dirty' | 'saving' | 'error'>('saved');
+let configAutoSaveReady = false;
+let configAutoSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let configAutoSaveRevision = 0;
 const downImgVideo = ref(true);
 const isDockerDeployment = ref(false);
 const isFpkDeployment = ref(false);
 const dockerExpansionRoots = ref<string[]>([]);
 const selectedDockerExpansionRoots = ref<string[]>([]);
 const storageRootsLoading = ref(false);
-
 // 新增：悬浮菜单相关状态
 const floatMenuVisible = ref(false);
 const importFileInput = ref<HTMLInputElement | null>(null);
@@ -540,6 +561,7 @@ interface FormState {
   ActiveFollowedStorageRootIndex: number;
   ActiveMixStorageRootIndex: number;
   ActiveSeriesStorageRootIndex: number;
+  FlatVideoStorage: boolean;
 }
 
 // 表单初始数据
@@ -577,6 +599,7 @@ const formState: UnwrapRef<FormState> = reactive({
   ActiveFollowedStorageRootIndex: 0,
   ActiveMixStorageRootIndex: 0,
   ActiveSeriesStorageRootIndex: 0,
+  FlatVideoStorage: false,
 });
 
 const checkFileExistence = computed({
@@ -735,6 +758,7 @@ const getConfig = () => {
     .apiGetConfig()
     .then((res) => {
       if (res.code === 0) {
+        configAutoSaveReady = false;
         blockKeywordsReady = false;
         blockKeywordTags.value = parseBlockKeywordTags(res.data.blockKeywords);
         blockKeywordsSaveState.value = 'saved';
@@ -787,9 +811,11 @@ const getConfig = () => {
           ActiveFollowedStorageRootIndex: res.data.activeFollowedStorageRootIndex || 0,
           ActiveMixStorageRootIndex: res.data.activeMixStorageRootIndex || 0,
           ActiveSeriesStorageRootIndex: res.data.activeSeriesStorageRootIndex || 0,
+          FlatVideoStorage: res.data.flatVideoStorage ?? false,
         });
 
         tagData.value = JSON.parse(res.data.priorityLevel || '[]');
+        nextTick(() => { configAutoSaveReady = true; configSaveState.value = 'saved'; });
       } else {
         if (res.message.indexOf('401') == -1) {
           message.error(res.message || '获取配置失败', 8);
@@ -898,6 +924,59 @@ const movePriority = (index: number, direction: -1 | 1) => {
   tagData.value.splice(targetIndex, 0, item);
   updateTagSort();
 };
+
+const buildConfigSubmitData = () => {
+  let fullTemplate = '';
+  if (!formState.UperUseViedoTitle) {
+    fullTemplate = formState.FollowedTitleTemplate.join(formState.FollowedTitleSeparator);
+  }
+  return {
+    ...toRaw(formState),
+    Cron: Number(formState.Cron),
+    BatchCount: Number(formState.BatchCount),
+    StorageExpansionRoots: JSON.stringify(expansionRoots.value),
+    ActiveCollectStorageRootIndex: Math.min(formState.ActiveCollectStorageRootIndex, expansionRoots.value.length),
+    ActiveFavoriteStorageRootIndex: Math.min(formState.ActiveFavoriteStorageRootIndex, expansionRoots.value.length),
+    ActiveFollowedStorageRootIndex: Math.min(formState.ActiveFollowedStorageRootIndex, expansionRoots.value.length),
+    ActiveMixStorageRootIndex: Math.min(formState.ActiveMixStorageRootIndex, expansionRoots.value.length),
+    ActiveSeriesStorageRootIndex: Math.min(formState.ActiveSeriesStorageRootIndex, expansionRoots.value.length),
+    FullFollowedTitleTemplate: fullTemplate,
+    FollowedTitleTemplate: formState.FollowedTitleTemplate.join(''),
+    PriorityLevel: JSON.stringify(tagData.value),
+  };
+};
+
+const isConfigValidForAutoSave = () => {
+  const cron = Number(formState.Cron);
+  const batchCount = Number(formState.BatchCount);
+  return /^\d+$/.test(formState.Cron) && Number.isSafeInteger(cron) && cron >= 15 && cron <= 2147483647
+    && /^\d+$/.test(formState.BatchCount) && Number.isInteger(batchCount) && batchCount >= 10 && batchCount <= 40;
+};
+
+const autoSaveConfig = async () => {
+  if (!isConfigValidForAutoSave()) return;
+  const revision = configAutoSaveRevision;
+  configSaveState.value = 'saving';
+  try {
+    const res = await useApiStore().apiUpdateConfig(buildConfigSubmitData());
+    if (res.code !== 0 || res.data === false) throw new Error(res.message || '更新配置失败');
+    if (revision === configAutoSaveRevision) configSaveState.value = 'saved';
+  } catch (error) {
+    console.error('自动保存设置失败:', error);
+    if (revision === configAutoSaveRevision) configSaveState.value = 'error';
+  }
+};
+
+const scheduleAutoSaveConfig = () => {
+  if (!configAutoSaveReady) return;
+  configAutoSaveRevision++;
+  configSaveState.value = 'dirty';
+  if (configAutoSaveTimer) clearTimeout(configAutoSaveTimer);
+  configAutoSaveTimer = setTimeout(() => { void autoSaveConfig(); }, 700);
+};
+
+watch(formState, scheduleAutoSaveConfig, { deep: true });
+watch(tagData, scheduleAutoSaveConfig, { deep: true });
 
 onMounted(() => {
   void loadStorageDeploymentSettings();
@@ -2088,6 +2167,21 @@ html.dark-mode .title-template-item :deep(.ant-select-selection-overflow::-webki
   margin-top: 14px;
 }
 
+.flat-layout-copy {
+  min-width: 0;
+}
+
+.flat-layout-switch-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.flat-layout-copy p {
+  margin: 4px 0;
+}
+
 .bottom-config-actions {
   display: flex;
   justify-content: center;
@@ -2511,7 +2605,7 @@ html.dark-mode .right-column-actions {
 /* Settings are grouped by task; keep each tab compact and easy to scan. */
 .settings-tabs-nav {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   box-sizing: border-box;
   width: 100%;
   margin-bottom: 14px;
@@ -2561,6 +2655,9 @@ html.dark-mode .settings-tab-active {
 }
 .settings-tab-panel--narrow {
   display: block;
+}
+.settings-tab-panel--cookie :deep(.account-tabs-page) {
+  padding: 0;
 }
 .sync-settings-grid,
 .download-preference-grid,

@@ -103,6 +103,10 @@ namespace dy.net.model.response
         [JsonProperty("nickname")]
         public string NickName { get; set; }
 
+        /// <summary>当前账号给该用户设置的备注名</summary>
+        [JsonProperty("remark_name")]
+        public string RemarkName { get; set; }
+
         /// <summary>
         /// 关键--唯一标识符
         /// </summary>
@@ -123,6 +127,18 @@ namespace dy.net.model.response
 
         [JsonProperty("uid")]
         public string UperId { get; set; }
+
+        /// <summary>抖音号</summary>
+        [JsonProperty("unique_id")]
+        public string UniqueId { get; set; }
+
+        /// <summary>当前账号对该用户的关注状态：1 已关注；2 互相关注（朋友）</summary>
+        [JsonProperty("follow_status")]
+        public int FollowStatus { get; set; }
+
+        /// <summary>该用户是否关注当前账号：1 已回关</summary>
+        [JsonProperty("follower_status")]
+        public int FollowerStatus { get; set; }
     }
 
     /// <summary>

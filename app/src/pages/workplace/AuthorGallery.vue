@@ -257,7 +257,7 @@ function confirmDelete(ids: string[]) {
       const previousIndex = index.value;
       let done = 0;
       try {
-        // 超过 30 条时服务端只返回任务提交状态，分批等待实际删除结果。
+        // 分批等待磁盘文件和数据库记录全部删除完成，避免前端先提示成功。
         while (done < ids.length) {
           const batch = ids.slice(done, done + 30);
           const res = await api.BathRealDelete({ ids: batch });
@@ -275,8 +275,8 @@ function confirmDelete(ids: string[]) {
           else emit('close', true);
         }
         message.success(`已永久删除 ${done} 个视频`);
-      } catch {
-        message.error(`已确认删除 ${done} 个视频，其余删除结果请核对列表`);
+      } catch (error: any) {
+        message.error(error?.message || `已确认删除 ${done} 个视频，其余删除结果请核对列表`);
         active.value = undefined;
         await load();
       } finally {
