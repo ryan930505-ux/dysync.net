@@ -1,11 +1,13 @@
 name: upload-custom-0382
 on:
+  workflow_dispatch:
   push:
     branches: [ci-upload-0382]
 permissions:
   contents: write
+  pull-requests: write
 jobs:
-  apply-patch:
+  apply-and-pr:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,3 +29,71 @@ jobs:
           git am --keep-cr /tmp/dy-0.3.82.patch
           git push origin HEAD:refs/heads/feat/fnos-custom-0.3.82 --force
           echo "Pushed commit: $(git rev-parse HEAD)"
+      - name: Create or show fork pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/pr-body.md <<'EOF'
+## 背景
+上游 `jianzhichu/dysync.net` 已归档为只读仓库，无法再向上游创建 PR。本 PR 用于在个人 Fork 中沉淀抖小云 fnOS 定制版 **0.3.82** 的完整源码和变更说明。
+
+## 主要功能
+
+### 抖音授权与初始化
+- 支持扫码新增账号、扫码更新 Cookie。
+- 支持账号级收藏、喜欢、关注、合集、短剧、录屏和音频导出目录。
+- 首次初始化自动生成统一根目录和七类默认路径。
+- 授权配置自动保存；直播画质、格式、检查间隔移动到账号录屏路径附近。
+- 增加直播录屏、音频导出账号开关，并联动菜单显隐和路由守卫。
+
+### 刷视频与移动端
+- 新增随机、连续、列表复习模式，记录播放位置和复习进度。
+- 复习队列继承收藏夹、合集、关注博主等筛选范围。
+- 顶部页签适配窄屏单行横向滚动，关注列表和设置页完成移动端布局调整。
+
+### 直播录屏
+- 支持博主/直播间监控、自动轮询、自动录制和录制记录。
+- 支持 MP4/FLV、画质和检查间隔配置，默认 MP4。
+- 删除录制记录或监控房间时同步清理视频、同名音频及空目录；文件占用或删除失败时保留记录并提示错误。
+
+### 音频导出
+- 新增导出任务、队列、记录和批量管理。
+- 删除音频记录时同步删除音频文件并回收空目录，共享引用文件不误删。
+
+### 续火花
+- 新增续火花配置、目标管理、成功记录和后台任务。
+- 支持互关好友查找、主页私信兜底、发送校验和定时执行。
+
+### 文件删除与存储一致性
+- 永久删除视频时清理主视频、动态封面、NFO、字幕、音频导出和工作清单文件，并回收空父目录。
+- 喜欢、收藏、关注视频、合集、短剧等删除链路复用物理文件清理逻辑。
+- 关注列表移除博主仅解除同步关系，默认保留已下载媒体，避免误删整个博主资料库。
+- 统一 fnOS 存储路径解析和默认目录布局。
+
+### 同步、模型与测试
+- 调整收藏、喜欢、关注、合集、短剧和分类增量同步。
+- 新增直播、音频、续火花、复习状态等实体及数据库升级。
+- 删除未使用的演示页、旧移动端页面、旧迁移页面和冗余组件。
+- 补充删除清理、关注同步、Cookie 和默认目录测试。
+
+## 验证
+- 前端类型检查和生产构建通过。
+- 删除链路、音频导出等相关后端测试通过。
+- 已完成 linux-x64 自包含发布、fnOS FPK 打包、解包校验和启动冒烟。
+
+## 安全说明
+提交中不包含真实 Cookie、Token、数据库或用户媒体文件。
+EOF
+          if gh pr view feat/fnos-custom-0.3.82 --repo ryan930505-ux/dysync.net --json number,url > /tmp/pr.json 2>/dev/null; then
+            echo "PR_ALREADY_EXISTS"
+            cat /tmp/pr.json
+          else
+            gh pr create \
+              --repo ryan930505-ux/dysync.net \
+              --base master \
+              --head feat/fnos-custom-0.3.82 \
+              --title "feat: 抖小云 fnOS 定制版 0.3.82" \
+              --body-file /tmp/pr-body.md
+          fi
