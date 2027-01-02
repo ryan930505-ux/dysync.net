@@ -1,0 +1,89 @@
+name: release-fpk-0382
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-upload-0382]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - name: Fetch release and PR notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin ci-upload-0382
+          git show FETCH_HEAD:.github/release-body-0.3.82.md > release-notes.md
+          git show FETCH_HEAD:.github/pr-body-0.3.82.md > pr-body.md
+      - name: Download FPK assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --connect-timeout 20 \
+            "https://aka.doubaocdn.com/s/af6HR2hIVa" \
+            -o dy.net_0.3.82_x86.fpk
+          curl -fL --retry 3 --connect-timeout 20 \
+            "https://aka.doubaocdn.com/s/umICJyyne3" \
+            -o dy.net_0.3.82_arm.fpk
+          printf '%s  %s\n' \
+            'e17dff2573e1c461d9761f42e1e0a1b3' 'dy.net_0.3.82_x86.fpk' \
+            '61be76826afa4815485d0d73531121d7' 'dy.net_0.3.82_arm.fpk' \
+            | md5sum -c -
+          file dy.net_0.3.82_*.fpk
+          ls -lh dy.net_0.3.82_*.fpk
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="ryan930505-ux/dysync.net"
+          TAG="v0.3.82"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$REPO" \
+              --target "feat/fnos-custom-0.3.82" \
+              --title "抖小云 0.3.82：x86_64 与 ARM64 FPK" \
+              --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" \
+            --repo "$REPO" \
+            --clobber \
+            dy.net_0.3.82_x86.fpk \
+            dy.net_0.3.82_arm.fpk
+          gh release edit "$TAG" \
+            --repo "$REPO" \
+            --title "抖小云 0.3.82：x86_64 与 ARM64 FPK" \
+            --notes-file release-notes.md
+          gh release view "$TAG" --repo "$REPO" --json url,tagName,assets
+      - name: Create or update fork PR
+        id: pr
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="ryan930505-ux/dysync.net"
+          HEAD="feat/fnos-custom-0.3.82"
+          if gh pr view "$HEAD" --repo "$REPO" --json number > /tmp/pr.json 2>/dev/null; then
+            NUMBER=$(python3 -c 'import json; print(json.load(open("/tmp/pr.json"))["number"])')
+            gh pr edit "$NUMBER" --repo "$REPO" \
+              --title "feat: 抖小云 fnOS 定制版 0.3.82（x86_64/ARM64）" \
+              --body-file pr-body.md
+          else
+            gh pr create \
+              --repo "$REPO" \
+              --base master \
+              --head "$HEAD" \
+              --title "feat: 抖小云 fnOS 定制版 0.3.82（x86_64/ARM64）" \
+              --body-file pr-body.md
+          fi
