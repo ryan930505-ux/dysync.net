@@ -9,7 +9,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,22 +23,39 @@ jobs:
           git fetch origin ci-upload-0382
           git show FETCH_HEAD:.github/release-body-0.3.82.md > release-notes.md
           git show FETCH_HEAD:.github/pr-body-0.3.82.md > pr-body.md
-      - name: Download FPK assets
+      - name: Download x86 FPK with resume
         shell: bash
         run: |
           set -euo pipefail
-          curl -fL --retry 3 --connect-timeout 20 \
-            "https://aka.doubaocdn.com/s/af6HR2hIVa" \
-            -o dy.net_0.3.82_x86.fpk
-          curl -fL --retry 3 --connect-timeout 20 \
-            "https://aka.doubaocdn.com/s/umICJyyne3" \
-            -o dy.net_0.3.82_arm.fpk
-          printf '%s  %s\n' \
-            'e17dff2573e1c461d9761f42e1e0a1b3' 'dy.net_0.3.82_x86.fpk' \
-            '61be76826afa4815485d0d73531121d7' 'dy.net_0.3.82_arm.fpk' \
-            | md5sum -c -
-          file dy.net_0.3.82_*.fpk
-          ls -lh dy.net_0.3.82_*.fpk
+          URL="https://aka.doubaocdn.com/s/af6HR2hIVa"
+          OUT="dy.net_0.3.82_x86.fpk"
+          for i in $(seq 1 10); do
+            echo "download attempt $i"
+            curl -fL --http1.1 --connect-timeout 30 --speed-time 60 --speed-limit 10240 \
+              -C - "$URL" -o "$OUT" && break
+            rc=$?
+            echo "curl exit $rc; retrying after 5s"
+            sleep 5
+          done
+          printf '%s  %s\n' 'e17dff2573e1c461d9761f42e1e0a1b3' "$OUT" | md5sum -c -
+          ls -lh "$OUT"
+      - name: Download ARM FPK with resume
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://aka.doubaocdn.com/s/umICJyyne3"
+          OUT="dy.net_0.3.82_arm.fpk"
+          for i in $(seq 1 10); do
+            echo "download attempt $i"
+            curl -fL --http1.1 --connect-timeout 30 --speed-time 60 --speed-limit 10240 \
+              -C - "$URL" -o "$OUT" && break
+            rc=$?
+            echo "curl exit $rc; retrying after 5s"
+            sleep 5
+          done
+          printf '%s  %s\n' '61be76826afa4815485d0d73531121d7' "$OUT" | md5sum -c -
+          file "$OUT"
+          ls -lh "$OUT"
       - name: Create or update GitHub Release
         shell: bash
         env:
