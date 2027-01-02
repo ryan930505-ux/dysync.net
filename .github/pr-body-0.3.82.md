@@ -1,6 +1,15 @@
+## 下载安装包
+
+GitHub Release：<https://github.com/ryan930505-ux/dysync.net/releases/tag/v0.3.82>
+
+- x86_64：`dy.net_0.3.82_x86.fpk`，MD5 `e17dff2573e1c461d9761f42e1e0a1b3`
+- ARM64/aarch64：`dy.net_0.3.82_arm.fpk`，MD5 `61be76826afa4815485d0d73531121d7`
+
+ARM64 包已校验主程序、SQLite 原生库和内置 Chrome Headless Shell 架构，以及 FPK 外层格式和 `app.tgz` 校验值。
+
 ## 背景
 
-上游 `jianzhichu/dysync.net` 已归档为只读仓库，无法再向上游创建 PR。本 PR 用于在个人 Fork 中沉淀抖小云 fnOS 定制版 **0.3.82** 的完整源码和变更说明。
+上游 `jianzhichu/dysync.net` 已归档为只读仓库，无法再向上游创建 PR。本 PR 用于在个人 Fork 中沉淀抖小云 fnOS 定制版 **0.3.82** 的完整源码、双架构安装包和变更说明。
 
 ## 主要功能
 
@@ -52,7 +61,8 @@
 
 - 前端类型检查和生产构建通过。
 - 删除链路、音频导出等相关后端测试通过。
-- 已完成 linux-x64 自包含发布、fnOS FPK 打包、解包校验和启动冒烟。
+- x86_64 已完成 linux-x64 自包含发布、fnOS FPK 打包、解包校验和启动冒烟。
+- ARM64 已完成 linux-arm64 自包含发布、FPK 结构/校验和/ELF 架构校验；实体 ARM fnOS 安装待设备验证。
 
 ## 安全说明
 
